@@ -1,0 +1,429 @@
+{"format": 1,
+ "groups": [
+  {"id": "first", "name": "First",
+   "tests": [
+    {"id": "cold_start", "title": "Cold start", "set": "quick", "kind": "guide",
+     "steps": [
+      {"say": "Ignition off. Do not touch anything", "s": 10},
+      {"say": "Ignition on. Do not start the engine", "s": 10},
+      {"say": "Start the engine", "tap": true, "s": 5},
+      {"say": "Let it idle. Do not touch the pedals", "s": 90}
+     ],
+     "when": ["engine"], "once": true, "start": "Engine cold, standing for some hours",
+     "ask": {"start": ["coolant", "odometer"], "end": ["coolant"]},
+     "why": "The coolant temperature only moves from cold, so this can be recorded once a day"},
+    {"id": "first_power", "title": "First power-on", "set": "quick", "kind": "guide",
+     "steps": [
+      {"say": "Power off. Do not touch anything", "s": 10},
+      {"say": "Power on, not READY", "s": 10},
+      {"say": "Foot on the brake and switch to READY", "tap": true, "s": 5},
+      {"say": "Leave it in READY. Do not touch anything", "s": 30}
+     ],
+     "when": ["ev"], "once": true, "start": "Car asleep, standing for some hours",
+     "ask": {"start": ["odometer"], "end": ["soc", "range"]}},
+    {"id": "rest", "title": "Everything still", "set": "quick", "kind": "guide",
+     "steps": [{"say": "Ignition on. Do not touch anything", "s": 40}],
+     "start": "Ignition on, doors closed, everything switched off",
+     "why": "What moves now moves by itself: it is left out of every other test"}
+   ]},
+  {"id": "ignition", "name": "Ignition",
+   "tests": [
+    {"id": "ignition", "title": "Ignition", "set": "quick", "kind": "states", "signal": "IgnitionState", "pace": "tap",
+     "repeat": 2,
+     "states": [
+      {"name": "Off", "say": "Switch the ignition off"},
+      {"name": "On", "say": "Ignition on, not started"},
+      {"name": "Running", "say": "Start the engine", "say_ev": "Switch to READY"}
+     ],
+     "order": [0, 1, 2, 0], "start": "Ignition off, gear in neutral or park"},
+    {"id": "accessory", "title": "Accessory position", "set": "full", "kind": "switch", "signal": "AccessoryOn",
+     "states": [{"name": "Off", "say": "Key to off"}, {"name": "Accessory", "say": "Key to accessory"}],
+     "when": ["key"], "cycles": 3},
+    {"id": "sleep", "title": "Bus going to sleep", "set": "quick", "kind": "guide",
+     "steps": [
+      {"say": "Ignition off, get out, close and lock the car", "tap": true, "s": 2},
+      {"say": "Stay away from the car until its bus is quiet", "s": 600, "until": "silent"},
+      {"say": "Unlock the car", "s": 15}
+     ],
+     "start": "Ignition off", "why": "Shows how long the car keeps talking after it is locked, and what wakes it"}
+   ]},
+  {"id": "doors", "name": "Doors and lock",
+   "tests": [
+    {"id": "door_driver", "title": "Driver door", "set": "quick", "kind": "switch", "signal": "DoorOpenDriver",
+     "states": [{"name": "Closed", "say": "Close the driver door"}, {"name": "Open", "say": "Open the driver door"}],
+     "when": ["doors"], "start": "Ignition on, all doors closed"},
+    {"id": "lock_switch", "title": "Lock by switch", "set": "quick", "kind": "switch", "signal": "DoorLocked",
+     "states": [
+      {"name": "Unlocked", "say": "Unlock with the switch inside"},
+      {"name": "Locked", "say": "Lock with the switch inside"}
+     ],
+     "when": ["doors", "central_lock"], "start": "Ignition on, all doors closed and unlocked"},
+    {"id": "lock_key", "title": "Lock by key", "set": "quick", "kind": "switch", "signal": "DoorLockedByKey",
+     "states": [{"name": "Unlocked", "say": "Unlock with the key"}, {"name": "Locked", "say": "Lock with the key"}],
+     "when": ["doors", "central_lock"], "start": "Ignition off, everyone outside, all doors closed", "pace": "slow"},
+    {"id": "door_passenger", "title": "Co-passenger door", "set": "standard", "kind": "switch",
+     "signal": "DoorOpenPassenger",
+     "states": [{"name": "Closed", "say": "Close the co-passenger door"}, {"name": "Open", "say": "Open the co-passenger door"}],
+     "when": ["doors"], "start": "Ignition on, all doors closed"},
+    {"id": "door_rear_left", "title": "Rear left door", "set": "standard", "kind": "switch",
+     "signal": "DoorOpenRearLeft",
+     "states": [{"name": "Closed", "say": "Close the rear left door"}, {"name": "Open", "say": "Open the rear left door"}],
+     "when": ["rear_doors"], "start": "Ignition on, all doors closed"},
+    {"id": "door_rear_right", "title": "Rear right door", "set": "standard", "kind": "switch",
+     "signal": "DoorOpenRearRight",
+     "states": [{"name": "Closed", "say": "Close the rear right door"}, {"name": "Open", "say": "Open the rear right door"}],
+     "when": ["rear_doors"], "start": "Ignition on, all doors closed"},
+    {"id": "tailgate", "title": "Tailgate", "set": "standard", "kind": "switch", "signal": "TailgateOpen",
+     "states": [{"name": "Closed", "say": "Close the tailgate"}, {"name": "Open", "say": "Open the tailgate"}],
+     "when": ["tailgate"], "start": "Ignition on, all doors closed", "cycles": 3, "pace": "tap"},
+    {"id": "bonnet", "title": "Bonnet", "set": "standard", "kind": "switch", "signal": "BonnetOpen",
+     "states": [{"name": "Closed", "say": "Close the bonnet"}, {"name": "Open", "say": "Open the bonnet"}],
+     "when": ["doors"], "start": "Ignition on, engine off", "cycles": 3, "pace": "tap"},
+    {"id": "fuel_lid", "title": "Fuel lid", "set": "full", "kind": "switch", "signal": "FuelLidOpen",
+     "states": [{"name": "Closed", "say": "Close the fuel lid"}, {"name": "Open", "say": "Open the fuel lid"}],
+     "when": ["engine", "doors"], "cycles": 3, "pace": "tap"},
+    {"id": "relock", "title": "Locking again by itself", "set": "full", "kind": "guide",
+     "steps": [{"say": "Unlock with the key. Do not open a door", "s": 60}], "when": ["doors", "central_lock"],
+     "start": "Ignition off, locked, everyone outside"}
+   ]},
+  {"id": "driver", "name": "Driver controls",
+   "tests": [
+    {"id": "brake", "title": "Brake pedal", "set": "quick", "kind": "switch", "signal": "BrakePedal",
+     "states": [{"name": "Released", "say": "Release the brake"}, {"name": "Pressed", "say": "Press the brake"}],
+     "start": "Ignition on, foot off the brake"},
+    {"id": "parking_brake", "title": "Parking brake", "set": "quick", "kind": "switch", "signal": "ParkingBrake",
+     "states": [{"name": "Released", "say": "Release the parking brake"}, {"name": "Applied", "say": "Pull the parking brake"}],
+     "start": "Ignition on, level ground, foot on the brake", "when": ["not twowheel"]},
+    {"id": "belt_driver", "title": "Driver seat belt", "set": "quick", "kind": "switch", "signal": "SeatbeltDriver",
+     "states": [{"name": "Unbuckled", "say": "Open the driver belt"}, {"name": "Buckled", "say": "Buckle the driver belt"}],
+     "when": ["belts"], "start": "Ignition on, someone in the driver seat"},
+    {"id": "belt_passenger", "title": "Co-passenger seat belt", "set": "standard", "kind": "switch",
+     "signal": "SeatbeltPassenger",
+     "states": [
+      {"name": "Unbuckled", "say": "Open the co-passenger belt"},
+      {"name": "Buckled", "say": "Buckle the co-passenger belt"}
+     ],
+     "when": ["belts"], "start": "Ignition on, someone in the co-passenger seat"},
+    {"id": "clutch", "title": "Clutch pedal", "set": "standard", "kind": "switch", "signal": "ClutchPedal",
+     "states": [{"name": "Released", "say": "Release the clutch"}, {"name": "Pressed", "say": "Press the clutch fully"}],
+     "when": ["clutch"], "start": "Ignition on, engine off, neutral"},
+    {"id": "accelerator", "title": "Accelerator pedal", "set": "standard", "kind": "level",
+     "signal": "AcceleratorPedal", "unit": "%", "repeat": 2, "hold": 4,
+     "states": [
+      {"name": "0 %", "level": 0, "say": "Foot off the accelerator"},
+      {"name": "Half", "level": 50, "say": "Press half way and hold"},
+      {"name": "Full", "level": 100, "say": "Press fully and hold"}
+     ],
+     "order": [0, 1, 0, 2], "start": "Ignition on, engine off and not READY, parking brake on",
+     "when": ["not twowheel"]},
+    {"id": "steering", "title": "Steering", "set": "standard", "kind": "states", "signal": "SteeringPosition",
+     "repeat": 2, "hold": 5,
+     "states": [
+      {"name": "Straight", "say": "Steering straight"},
+      {"name": "Left", "say": "Full left"},
+      {"name": "Right", "say": "Full right"}
+     ],
+     "order": [0, 1, 0, 2], "start": "Engine running or READY, car standing, steering straight",
+     "when": ["not twowheel"]},
+    {"id": "drive_mode", "title": "Drive mode", "set": "standard", "kind": "states", "signal": "DriveMode",
+     "from": "drive_modes", "repeat": 2, "pace": "tap", "when": ["drive_modes"],
+     "start": "Running or READY, car standing"},
+    {"id": "horn", "title": "Horn", "set": "standard", "kind": "switch", "signal": "HornOn",
+     "states": [{"name": "Off", "say": "Release the horn"}, {"name": "On", "say": "Press the horn"}], "cycles": 4},
+    {"id": "cruise", "title": "Cruise control switch", "set": "standard", "kind": "switch", "signal": "CruiseOn",
+     "states": [{"name": "Off", "say": "Cruise control off"}, {"name": "On", "say": "Cruise control on"}],
+     "when": ["cruise"], "cycles": 4},
+    {"id": "seat_driver", "title": "Driver seat occupied", "set": "full", "kind": "switch",
+     "signal": "DriverSeatOccupied",
+     "states": [{"name": "Empty", "say": "Get out of the driver seat"}, {"name": "Occupied", "say": "Sit on the driver seat"}],
+     "when": ["belts"], "cycles": 3, "pace": "tap"},
+    {"id": "side_stand", "title": "Side stand", "set": "quick", "kind": "switch", "signal": "SideStandDown",
+     "states": [{"name": "Up", "say": "Side stand up"}, {"name": "Down", "say": "Side stand down"}],
+     "when": ["twowheel"]},
+    {"id": "front_brake", "title": "Front brake lever", "set": "quick", "kind": "switch", "signal": "FrontBrake",
+     "states": [{"name": "Released", "say": "Release the front brake"}, {"name": "Pulled", "say": "Pull the front brake"}],
+     "when": ["twowheel"]}
+   ]},
+  {"id": "gear", "name": "Gear",
+   "tests": [
+    {"id": "gear", "title": "Gear positions", "set": "quick", "kind": "states", "signal": "GearPosition",
+     "from": "gears", "repeat": 2, "pace": "tap", "start": "Car standing, parking brake on, foot on the brake",
+     "start_manual": "Ignition on, engine off, clutch pressed, parking brake on",
+     "safety": "The car must not be able to move: parking brake on and a foot on the brake the whole time"}
+   ]},
+  {"id": "lamps", "name": "Lamps",
+   "tests": [
+    {"id": "ind_left", "title": "Left indicator", "set": "standard", "kind": "switch", "signal": "IndicatorLeft",
+     "states": [{"name": "Off", "say": "Indicator off"}, {"name": "On", "say": "Left indicator on"}],
+     "start": "Ignition on, all lamps off"},
+    {"id": "ind_right", "title": "Right indicator", "set": "standard", "kind": "switch", "signal": "IndicatorRight",
+     "states": [{"name": "Off", "say": "Indicator off"}, {"name": "On", "say": "Right indicator on"}],
+     "start": "Ignition on, all lamps off"},
+    {"id": "hazard", "title": "Hazard lights", "set": "standard", "kind": "switch", "signal": "HazardOn",
+     "states": [{"name": "Off", "say": "Hazard off"}, {"name": "On", "say": "Hazard on"}],
+     "start": "Ignition on, all lamps off", "when": ["not twowheel"]},
+    {"id": "parking_lamp", "title": "Parking lamps", "set": "standard", "kind": "switch", "signal": "ParkingLampOn",
+     "states": [{"name": "Off", "say": "Parking lamps off"}, {"name": "On", "say": "Parking lamps on"}],
+     "start": "Ignition on, all lamps off", "when": ["not twowheel"]},
+    {"id": "low_beam", "title": "Low beam", "set": "standard", "kind": "switch", "signal": "LowBeamOn",
+     "states": [{"name": "Off", "say": "Head lamps off"}, {"name": "On", "say": "Low beam on"}],
+     "start": "Ignition on, parking lamps on"},
+    {"id": "high_beam", "title": "High beam", "set": "standard", "kind": "switch", "signal": "HighBeamOn",
+     "states": [{"name": "Off", "say": "High beam off"}, {"name": "On", "say": "High beam on"}],
+     "start": "Ignition on, low beam on"},
+    {"id": "fog_front", "title": "Front fog lamps", "set": "standard", "kind": "switch", "signal": "FogFrontOn",
+     "states": [{"name": "Off", "say": "Fog lamps off"}, {"name": "On", "say": "Fog lamps on"}], "when": ["fog"],
+     "start": "Ignition on, parking lamps on", "cycles": 4},
+    {"id": "fog_rear", "title": "Rear fog lamp", "set": "full", "kind": "switch", "signal": "FogRearOn",
+     "states": [{"name": "Off", "say": "Rear fog lamp off"}, {"name": "On", "say": "Rear fog lamp on"}],
+     "when": ["fog"], "start": "Ignition on, low beam on", "cycles": 4},
+    {"id": "cabin_lamp", "title": "Cabin lamp", "set": "full", "kind": "switch", "signal": "CabinLampOn",
+     "states": [{"name": "Off", "say": "Cabin lamp off"}, {"name": "On", "say": "Cabin lamp on"}], "when": ["doors"],
+     "cycles": 3}
+   ]},
+  {"id": "comfort", "name": "Comfort",
+   "tests": [
+    {"id": "ac", "title": "Air conditioning", "set": "standard", "kind": "switch", "signal": "AcOn",
+     "states": [{"name": "Off", "say": "AC off"}, {"name": "On", "say": "AC on"}], "cycles": 4, "pace": "slow",
+     "start": "Engine running or READY, blower on 1, AC off", "when": ["ac"]},
+    {"id": "blower", "title": "Blower", "set": "standard", "kind": "states", "signal": "BlowerLevel", "repeat": 2,
+     "hold": 5, "when": ["ac"],
+     "states": [
+      {"name": "Off", "say": "Blower off"},
+      {"name": "Low", "say": "Blower on the lowest step"},
+      {"name": "Middle", "say": "Blower half way"},
+      {"name": "Full", "say": "Blower on the highest step"}
+     ],
+     "order": [0, 1, 2, 3], "start": "Ignition on, blower off"},
+    {"id": "heater", "title": "Heater", "set": "standard", "kind": "switch", "signal": "HeaterOn",
+     "states": [{"name": "Off", "say": "Heater off"}, {"name": "On", "say": "Heater on at the highest temperature"}],
+     "cycles": 3, "pace": "slow", "when": ["ac", "battery"], "start": "READY, AC and heater off"},
+    {"id": "window_driver", "title": "Driver window", "set": "standard", "kind": "switch", "signal": "WindowDriver",
+     "states": [
+      {"name": "Closed", "say": "Close the driver window fully"},
+      {"name": "Open", "say": "Open the driver window fully"}
+     ],
+     "cycles": 3, "pace": "tap", "when": ["power_windows"], "start": "Ignition on, windows closed"},
+    {"id": "window_passenger", "title": "Co-passenger window", "set": "standard", "kind": "switch",
+     "signal": "WindowPassenger",
+     "states": [
+      {"name": "Closed", "say": "Close the co-passenger window fully"},
+      {"name": "Open", "say": "Open the co-passenger window fully"}
+     ],
+     "cycles": 3, "pace": "tap", "when": ["power_windows"], "start": "Ignition on, windows closed"},
+    {"id": "window_rear_left", "title": "Rear left window", "set": "full", "kind": "switch",
+     "signal": "WindowRearLeft",
+     "states": [
+      {"name": "Closed", "say": "Close the rear left window fully"},
+      {"name": "Open", "say": "Open the rear left window fully"}
+     ],
+     "cycles": 3, "pace": "tap", "when": ["power_windows", "rear_doors"]},
+    {"id": "window_rear_right", "title": "Rear right window", "set": "full", "kind": "switch",
+     "signal": "WindowRearRight",
+     "states": [
+      {"name": "Closed", "say": "Close the rear right window fully"},
+      {"name": "Open", "say": "Open the rear right window fully"}
+     ],
+     "cycles": 3, "pace": "tap", "when": ["power_windows", "rear_doors"]},
+    {"id": "sunroof", "title": "Sunroof", "set": "standard", "kind": "switch", "signal": "SunroofOpen",
+     "states": [{"name": "Closed", "say": "Close the sunroof fully"}, {"name": "Open", "say": "Open the sunroof fully"}],
+     "cycles": 3, "pace": "tap", "when": ["sunroof"]},
+    {"id": "wipers", "title": "Front wipers", "set": "standard", "kind": "states", "signal": "WiperMode", "repeat": 2,
+     "hold": 5, "when": ["not twowheel"],
+     "states": [
+      {"name": "Off", "say": "Wipers off"},
+      {"name": "Low", "say": "Wipers slow"},
+      {"name": "High", "say": "Wipers fast"}
+     ],
+     "order": [0, 1, 2], "start": "Ignition on, windscreen wet"},
+    {"id": "washer", "title": "Windscreen washer", "set": "full", "kind": "switch", "signal": "WasherOn",
+     "states": [{"name": "Off", "say": "Release the washer"}, {"name": "On", "say": "Pull the washer"}], "cycles": 4,
+     "when": ["not twowheel"]},
+    {"id": "rear_wiper", "title": "Rear wiper", "set": "full", "kind": "switch", "signal": "RearWiperOn",
+     "states": [{"name": "Off", "say": "Rear wiper off"}, {"name": "On", "say": "Rear wiper on"}], "cycles": 4,
+     "when": ["rear_wiper"]},
+    {"id": "defogger", "title": "Rear defogger", "set": "full", "kind": "switch", "signal": "RearDefoggerOn",
+     "states": [{"name": "Off", "say": "Defogger off"}, {"name": "On", "say": "Defogger on"}], "cycles": 4,
+     "when": ["defogger"], "start": "Engine running or READY"}
+   ]},
+  {"id": "drive", "name": "Drive",
+   "tests": [
+    {"id": "pull_away", "title": "Pull away and stop", "set": "standard", "kind": "guide",
+     "steps": [
+      {"say": "Standing still, foot on the brake", "s": 10},
+      {"say": "Pull away gently to 25 and hold", "s": 20},
+      {"say": "Brake gently to a stop", "s": 10},
+      {"say": "Standing still", "s": 8},
+      {"say": "Pull away gently to 25 and hold", "s": 20},
+      {"say": "Brake gently to a stop", "s": 10}
+     ],
+     "drive": true,
+     "safety": "Two people, and a private area or a legal road. The driver only drives; the other person works the laptop or the phone.",
+     "why": "Shows the locks closing by speed, the brake lamps and the first speed values"},
+    {"id": "speeds", "title": "Steady speeds", "set": "standard", "kind": "level", "signal": "VehicleSpeed",
+     "unit": "km/h", "repeat": 2, "pace": "tap", "hold": 6, "drive": true,
+     "safety": "Two people, and a private area or a legal road. The driver only drives; the other person works the laptop or the phone.",
+     "states": [
+      {"name": "0", "level": 0, "say": "Stand still"},
+      {"name": "10", "level": 10, "say": "Hold the speedometer on 10"},
+      {"name": "20", "level": 20, "say": "Hold the speedometer on 20"},
+      {"name": "30", "level": 30, "say": "Hold the speedometer on 30"}
+     ],
+     "order": [0, 1, 2, 3], "start": "Car standing, running or READY"},
+    {"id": "distance", "title": "Distance", "set": "standard", "kind": "guide",
+     "steps": [
+      {"say": "Stand still and read the odometer", "s": 5},
+      {"say": "Drive at least 2 km, then stop", "tap": true},
+      {"say": "Stand still and read the odometer", "s": 5}
+     ],
+     "drive": true,
+     "safety": "Two people, and a private area or a legal road. The driver only drives; the other person works the laptop or the phone.",
+     "ask": {"start": ["odometer"], "end": ["odometer"]},
+     "why": "Two odometer readings with a distance between them prove the odometer and every speed signal"},
+    {"id": "regeneration", "title": "Regeneration", "set": "standard", "kind": "guide",
+     "steps": [
+      {"say": "Standing still", "s": 8},
+      {"say": "Speed up to 40", "s": 15},
+      {"say": "Take the foot off and let it roll", "s": 12},
+      {"say": "Speed up to 40", "s": 15},
+      {"say": "Brake gently to a stop", "s": 12}
+     ],
+     "drive": true,
+     "safety": "Two people, and a private area or a legal road. The driver only drives; the other person works the laptop or the phone.",
+     "when": ["battery"], "why": "The battery current changes its sign here"}
+   ]},
+  {"id": "engine", "name": "Engine",
+   "tests": [
+    {"id": "engine", "title": "Starting the engine", "set": "standard", "kind": "switch", "signal": "EngineRunning",
+     "states": [{"name": "Off", "say": "Engine off, ignition on"}, {"name": "Running", "say": "Start the engine"}],
+     "cycles": 3, "pace": "tap", "start": "Ignition on, engine off, neutral or park, parking brake on"},
+    {"id": "rpm", "title": "Engine speed", "set": "standard", "kind": "level", "signal": "EngineSpeed", "unit": "rpm",
+     "repeat": 2, "pace": "tap", "hold": 5,
+     "states": [
+      {"name": "Idle", "level": 800, "say": "Foot off, let it idle"},
+      {"name": "1500", "level": 1500, "say": "Hold 1500 on the rev counter"},
+      {"name": "2000", "level": 2000, "say": "Hold 2000 on the rev counter"},
+      {"name": "3000", "level": 3000, "say": "Hold 3000 on the rev counter"}
+     ],
+     "order": [0, 1, 2, 3], "start": "Engine running, neutral or park, parking brake on",
+     "safety": "Open air only, parking brake on, neutral or park"},
+    {"id": "warm_up", "title": "Warm-up", "set": "full", "kind": "guide",
+     "steps": [{"say": "Let it idle until the temperature gauge stops rising", "tap": true}],
+     "ask": {"start": ["coolant"], "end": ["coolant"]}, "start": "Engine running"},
+    {"id": "refuel", "title": "Refuelling", "set": "full", "kind": "guide",
+     "steps": [
+      {"say": "Ignition on, engine off", "s": 15},
+      {"say": "Ignition off. Refuel", "tap": true},
+      {"say": "Ignition on, engine off", "s": 60}
+     ],
+     "when": ["liquid_fuel"], "ask": {"start": ["fuel_level", "range"], "end": ["fuel_level", "range"]},
+     "safety": "Laptop and phone away from the pump. Follow the station's rules.",
+     "why": "Two fuel levels with a known amount between them are the only proof of a fuel signal"}
+   ],
+   "when": ["engine"]},
+  {"id": "diesel", "name": "Diesel",
+   "tests": [
+    {"id": "glow", "title": "Glow plugs", "set": "full", "kind": "guide",
+     "steps": [
+      {"say": "Ignition off", "s": 10},
+      {"say": "Ignition on. Tap when the glow lamp goes out", "tap": true},
+      {"say": "Wait", "s": 10}
+     ],
+     "start": "Engine cold"},
+    {"id": "diesel_levels", "title": "DPF and AdBlue", "set": "full", "kind": "guide",
+     "steps": [{"say": "Ignition on. Read the DPF and AdBlue values", "s": 20}], "ask": {"end": ["adblue", "dpf"]}}
+   ],
+   "when": ["diesel"]},
+  {"id": "cng", "name": "CNG",
+   "tests": [
+    {"id": "changeover", "title": "Petrol and CNG changeover", "set": "standard", "kind": "switch",
+     "signal": "CngActive",
+     "states": [{"name": "Petrol", "say": "Switch to petrol"}, {"name": "CNG", "say": "Switch to CNG"}], "cycles": 3,
+     "pace": "tap", "when": ["bifuel"], "start": "Engine warm and idling on petrol"},
+    {"id": "cng_level", "title": "CNG level", "set": "standard", "kind": "guide",
+     "steps": [{"say": "Ignition on. Read the CNG level", "s": 20}], "ask": {"end": ["cng_level"]}},
+    {"id": "cng_refill", "title": "CNG refill", "set": "full", "kind": "guide",
+     "steps": [
+      {"say": "Ignition on, engine off", "s": 15},
+      {"say": "Ignition off. Refill CNG", "tap": true},
+      {"say": "Ignition on, engine off", "s": 60}
+     ],
+     "ask": {"start": ["cng_level"], "end": ["cng_level"]},
+     "safety": "Everyone out of the car while it is filled. Follow the station's rules."}
+   ],
+   "when": ["cng"]},
+  {"id": "ev", "name": "Electric",
+   "tests": [
+    {"id": "ready", "title": "READY", "set": "quick", "kind": "switch", "signal": "ReadyOn",
+     "states": [{"name": "Off", "say": "Switch off"}, {"name": "READY", "say": "Foot on the brake and switch to READY"}],
+     "cycles": 3, "pace": "tap", "start": "Power off, park or neutral"},
+    {"id": "battery_rest", "title": "Battery at rest", "set": "standard", "kind": "guide",
+     "steps": [{"say": "READY, everything off. Read SOC and range", "s": 30}], "ask": {"end": ["soc", "range"]}},
+    {"id": "battery_load", "title": "Battery under load", "set": "standard", "kind": "guide",
+     "steps": [
+      {"say": "READY, everything off", "s": 15},
+      {"say": "Heater and blower on full", "s": 30},
+      {"say": "Everything off", "s": 20},
+      {"say": "AC on at the lowest temperature", "s": 30},
+      {"say": "Everything off", "s": 15}
+     ],
+     "when": ["ac"], "start": "READY, AC and heater off",
+     "why": "A known load shows which numbers are current and power"},
+    {"id": "charge_lid", "title": "Charge lid", "set": "standard", "kind": "switch", "signal": "ChargeLidOpen",
+     "states": [{"name": "Closed", "say": "Close the charge lid"}, {"name": "Open", "say": "Open the charge lid"}],
+     "cycles": 3, "pace": "tap", "when": ["plug"]},
+    {"id": "charge_ac", "title": "AC charging", "set": "full", "kind": "guide",
+     "steps": [
+      {"say": "Power off. Do not touch anything", "s": 15},
+      {"say": "Plug the charger in. Tap when the plug is in", "tap": true, "s": 10},
+      {"say": "Switch the charger on. Tap when the car says it charges", "tap": true, "s": 90},
+      {"say": "Stop the charging. Tap when it stopped", "tap": true, "s": 15},
+      {"say": "Unplug", "tap": true, "s": 15}
+     ],
+     "when": ["plug"], "ask": {"start": ["soc", "battery_12v"], "end": ["soc", "battery_12v", "charge_power"]}},
+    {"id": "charge_dc", "title": "DC charging", "set": "full", "kind": "guide",
+     "steps": [
+      {"say": "Power off. Do not touch anything", "s": 15},
+      {"say": "Plug the DC gun in. Tap when it is in", "tap": true, "s": 10},
+      {"say": "Start the charge. Tap when the car says it charges", "tap": true, "s": 180},
+      {"say": "Stop the charge. Tap when it stopped", "tap": true, "s": 15},
+      {"say": "Unplug", "tap": true, "s": 15}
+     ],
+     "when": ["dc_charge"], "ask": {"start": ["soc"], "end": ["soc", "charge_power"]}}
+   ],
+   "when": ["battery"]},
+  {"id": "truck", "name": "Truck and bus",
+   "tests": [
+    {"id": "exhaust_brake", "title": "Exhaust brake", "set": "standard", "kind": "switch", "signal": "ExhaustBrake",
+     "states": [{"name": "Off", "say": "Exhaust brake off"}, {"name": "On", "say": "Exhaust brake on"}], "cycles": 4,
+     "start": "Engine running, standing"},
+    {"id": "air_pressure", "title": "Air pressure", "set": "standard", "kind": "guide",
+     "steps": [
+      {"say": "Engine running. Read both air pressures", "s": 20},
+      {"say": "Press the brake ten times, then read again", "tap": true}
+     ],
+     "ask": {"start": ["air_pressure"], "end": ["air_pressure"]}},
+    {"id": "pto", "title": "PTO", "set": "full", "kind": "switch", "signal": "PtoOn",
+     "states": [{"name": "Off", "say": "PTO off"}, {"name": "On", "say": "PTO on"}], "cycles": 3, "pace": "tap"}
+   ],
+   "when": ["heavy"]},
+  {"id": "supply", "name": "12 V supply",
+   "tests": [
+    {"id": "volt12", "title": "12 V by meter", "set": "standard", "kind": "guide",
+     "steps": [
+      {"say": "Ignition off. Read the meter", "tap": true, "s": 10},
+      {"say": "Ignition on. Read the meter", "tap": true, "s": 10},
+      {"say": "Engine running or READY. Read the meter", "tap": true, "s": 10}
+     ],
+     "ask": {"end": ["battery_12v"]}, "start": "Meter on the 12 V battery"}
+   ]},
+  {"id": "ask", "name": "Ask the car",
+   "tests": [
+    {"id": "obd_snapshot", "title": "VIN, live values and trouble codes", "set": "standard", "kind": "request",
+     "request": "snapshot", "when": ["requests"], "start": "Ignition on or engine running"},
+    {"id": "obd_compare", "title": "Live values while revving", "set": "standard", "kind": "request",
+     "request": "poll", "seconds": 60, "when": ["requests", "engine"],
+     "start": "Engine running, neutral or park, parking brake on",
+     "why": "Asks for rpm, speed, coolant and more while the bus is recorded: each answer names the signal that moves with it"}
+   ]}
+ ]}

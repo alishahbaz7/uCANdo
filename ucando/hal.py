@@ -26,15 +26,25 @@ import can
 # Per-hardware mapping: the python-can interface string and how the channel
 # identifier must be typed before it is handed to ``can.Bus``.
 BACKENDS: dict[str, dict] = {
-    "virtual":   {"interface": "virtual", "channel_type": "str", "supports_fd": False},
-    "neovi":     {"interface": "neovi",   "channel_type": "int", "supports_fd": True},
-    "pcan":      {"interface": "pcan",    "channel_type": "str", "supports_fd": True},
-    "microchip": {"interface": "slcan",   "channel_type": "str", "supports_fd": False},
+    "virtual":   {"interface": "virtual", "channel_type": "str", "supports_fd": False, "listen_only": True},
+    "neovi":     {"interface": "neovi",   "channel_type": "int", "supports_fd": True,  "listen_only": False},
+    "pcan":      {"interface": "pcan",    "channel_type": "str", "supports_fd": True,  "listen_only": True},
+    "microchip": {"interface": "slcan",   "channel_type": "str", "supports_fd": False, "listen_only": True},
 }
+
+
+def can_listen_only(hw: str) -> bool:
+    """Whether this adapter can watch a bus without taking part in it: no acknowledge, no error
+    frames, nothing sent. python-can's neoVI backend has no such option, so a neoVI always
+    acknowledges - the caller says so instead of promising what the adapter does not do."""
+    return bool(BACKENDS.get(hw, {}).get("listen_only"))
 
 
 class CANInterface(ABC):
     """The single surface the rest of the app talks to."""
+
+    #: True when the adapter only watches the bus. ``send`` then raises.
+    listen_only: bool = False
 
     @abstractmethod
     def send(self, msg: can.Message) -> None: ...
@@ -88,6 +98,8 @@ class PythonCANBackend(CANInterface):
         self.bus = can.Bus(**kwargs)
 
     def send(self, msg: can.Message) -> None:
+        if self.listen_only:
+            raise RuntimeError("Listen-only: sending is off on this connection")
         self.bus.send(msg)
 
     def recv(self, timeout: float = 0.1) -> Optional[can.Message]:
@@ -132,9 +144,14 @@ def create_interface(
     channel,
     bitrate: int = 500_000,
     fd: bool = False,
+    listen_only: bool = False,
     **extra,
 ) -> CANInterface:
     """Open a CAN bus for hardware ``hw`` and return it behind the HAL.
+
+    *listen_only* opens the adapter as a watcher that cannot disturb the bus. Read the returned
+    ``listen_only`` for what was really opened: an adapter that cannot do it (``can_listen_only``)
+    is opened normally and says False.
 
     Raises ``ValueError`` for an unknown key and lets the underlying
     python-can error propagate if the device/driver is missing.
@@ -156,5 +173,12 @@ def create_interface(
         # 25-11-2026: "PCAN will not retransmit until you disconnect and reconnect". With it the
         # driver resets the controller itself (PCAN_BUSOFF_AUTORESET, ~0.5 s).
         kwargs["auto_reset"] = True
+    passive = listen_only and can_listen_only(hw)
+    if passive and hw == "pcan":
+        kwargs["state"] = can.BusState.PASSIVE       # PCAN_LISTEN_ONLY
+    elif passive and hw == "microchip":
+        kwargs["listen_only"] = True                 # slcan "L" instead of "O"
     kwargs.update(extra)
-    return PythonCANBackend(**kwargs)
+    iface = PythonCANBackend(**kwargs)
+    iface.listen_only = passive
+    return iface

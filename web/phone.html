@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <title>uCANdo</title>
+  <!-- The phone's page of Capture studio (ucando/capture/phone.py). One file on purpose: the phone
+       reaches only this page and its three answers, never uCANdo itself. -->
+  <style>
+    :root { --bg: #131413; --panel: #1e201f; --line: #303231; --text: #edefee; --dim: #bcbdbc; --muted: #989a99;
+      --ok: #3ecf8e; --warn: #e6a019; --bad: #ef6a4f; --go: #006239; --go-line: #1f8a5a; --go-text: #edefee; color-scheme: dark; }
+    @media (prefers-color-scheme: light) {
+      :root { --bg: #fcfcfc; --panel: #ffffff; --line: #d6d6d6; --text: #171717; --dim: #474747; --muted: #6b6b6b;
+        --ok: #097c4f; --warn: #8a5a00; --bad: #b8331a; --go: #72e3ad; --go-line: #16b674; --go-text: #0b1a12; color-scheme: light; } }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-height: 100dvh; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, "Segoe UI", sans-serif;
+      padding: env(safe-area-inset-top) 16px calc(16px + env(safe-area-inset-bottom)); }
+    .top { display: flex; align-items: center; gap: 10px; padding: 14px 0; }
+    .top b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+    .tag { padding: 3px 10px; border: 1px solid currentColor; border-radius: 99px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+    .tag.ok { color: var(--ok); } .tag.bad { color: var(--bad); } .tag.warn { color: var(--warn); }
+    .tabs { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 14px; }
+    .tabs button { flex: 1; height: 46px; border: 0; background: none; color: var(--dim); font: inherit; }
+    .tabs button.on { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--text); font-weight: 600; }
+    .box { padding: 18px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+    .name { color: var(--dim); font-size: 15px; }
+    .say { margin: 8px 0; font-size: 30px; font-weight: 650; line-height: 1.2; }
+    .big { margin: 6px 0; font-size: 60px; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; }
+    .dim { color: var(--dim); }
+    .note { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 10px; color: var(--text); }
+    .note.ok { border-color: var(--ok); } .note.bad { border-color: var(--bad); }
+    button.act { display: block; width: 100%; min-height: 58px; margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); font: inherit; font-size: 18px; font-weight: 600; }
+    button.act.go { min-height: 84px; background: var(--go); border-color: var(--go-line); color: var(--go-text); font-size: 24px; }
+    button.act:disabled { opacity: .5; }
+    .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .list { margin-top: 16px; }
+    .list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 8px 4px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--text); font: inherit; text-align: left; }
+    .list button span:first-child { flex: 1; }
+    .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .slots label { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; min-height: 92px; padding: 14px; border: 1px dashed var(--muted); border-radius: 12px; background: var(--panel); font-weight: 600; }
+    .slots label.have { border-style: solid; border-color: var(--ok); }
+    .slots small { font-weight: 400; color: var(--dim); }
+    .slots input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    select { width: 100%; height: 50px; margin-top: 12px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); font: inherit; }
+    #msg { position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); text-align: center; }
+    #msg.bad { border-color: var(--bad); }
+  </style>
+</head>
+<body>
+  <div class="top"><b id="car">uCANdo</b><span class="tag" id="rec"></span></div>
+  <div class="tabs"><button type="button" id="tabTests" class="on">Tests</button><button type="button" id="tabPhotos">Photos</button></div>
+  <div id="tests"></div>
+  <div id="photos" hidden><div class="slots" id="slots"></div></div>
+  <div id="msg" hidden></div>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const base = location.pathname.replace(/\/$/, "");
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    const put = (n, h) => { if (n._h !== h) { n._h = h; n.innerHTML = h; } };
+    const GOOD = ["done", "kept", "absent", "recorded", "skipped"];
+    const WORD = { todo: "", done: "Done", kept: "Done", recorded: "Recorded", check: "Check", nochange: "No change", absent: "Not here", skipped: "Skipped" };
+    let st = null, at = 0, chosen = null, seq = -1, lastN = null, sending = {}, missed = 0, lock = null, timer = 0;
+
+    function say(text, bad) {
+      $("msg").textContent = text; $("msg").className = bad ? "bad" : ""; $("msg").hidden = false;
+      clearTimeout(timer); timer = setTimeout(() => { $("msg").hidden = true; }, bad ? 6000 : 2500);
+    }
+    const buzz = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) { /* not on this phone */ } };
+    async function act(body) {
+      try {
+        const r = await fetch(base + "/act", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((x) => x.json());
+        if (!r.ok) say(r.error || "This did not work", true); else buzz(30);
+      } catch (e) { say("The laptop does not answer", true); }
+      look();
+    }
+    const todo = (after) => {
+      const l = st.tests, i = l.findIndex((t) => t.id === after), f = (t) => t.state === "todo";
+      return l.slice(i + 1).find(f) || l.find(f) || null;
+    };
+    async function look() {
+      try {
+        const r = await fetch(base + "/state", { cache: "no-store" });
+        if (r.status === 404) { st = { open: false, off: true }; } else st = await r.json();
+        at = performance.now(); missed = 0;
+      } catch (e) { if (++missed > 3) put($("tests"), '<div class="note bad">The laptop does not answer. Is the phone still on its network?</div>'); return; }
+      if (st.open) {
+        if (st.test.seq !== seq) { if (seq >= 0 && st.test.running) buzz(60); seq = st.test.seq; }
+        const n = st.last ? st.last.n : null;
+        if (n !== lastN) { if (lastN !== null || n !== null) { if (st.last) { const ok = GOOD.includes(st.last.state); buzz(ok ? [40, 60, 40] : 300); chosen = ok ? null : st.last.test; } } lastN = n; }
+      }
+      draw();
+    }
+    const mmss = (s) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
+    function draw() {
+      if (!st.open) {
+        $("car").textContent = "uCANdo"; $("rec").textContent = "";
+        $("slots").innerHTML = ""; $("slots")._h = null;
+        return put($("tests"), `<div class="box">${st.off ? "This address is switched off. Scan the code on the laptop again." : "No session is open on the laptop."}</div>`);
+      }
+      $("car").textContent = st.title;
+      $("rec").textContent = st.recording ? "Recording" : "Not recording";
+      $("rec").className = "tag " + (st.recording ? "ok" : "warn");
+      const r = st.test;
+      if (r.running) {
+        const busy = r.stage === "check";
+        put($("tests"), `<div class="box"><div class="name">${esc(r.title)}${r.kind === "switch" && r.cycle ? `, ${r.cycle} of ${r.cycles}` : ""}</div><div class="say">${esc(r.say)}</div><div class="big" id="left"></div>` +
+          `<div class="dim">${r.next ? "Then: " + esc(r.next) : "&nbsp;"}</div>` +
+          (r.wait ? `<button type="button" class="act go" data-do="done">${r.until ? "Go on" : "Done"}</button>` : "") +
+          (busy ? "" : '<div class="pair"><button type="button" class="act" data-do="stop">Finish here</button><button type="button" class="act" data-do="mark">Mark</button></div>') + "</div>");
+        tick();
+      } else {
+        const t = st.tests.find((x) => x.id === chosen) || todo(st.last ? st.last.test : null), l = st.last, p = st.progress;
+        const bad = t && (t.state === "check" || t.state === "nochange");
+        put($("tests"), (l ? `<div class="note ${GOOD.includes(l.state) ? "ok" : ""}"><b>${esc(l.title)}.</b> ${esc(l.text)}</div>` : "") +
+          (t ? `<div class="box"><div class="say">${esc(t.title)}</div>${t.start ? `<div class="dim">${esc(t.start)}</div>` : ""}${t.safety ? `<div class="note">${esc(t.safety)}</div>` : ""}` +
+            `<button type="button" class="act go" data-do="start" data-id="${esc(t.id)}"${st.recording ? "" : " disabled"}>${bad || GOOD.includes(t.state) ? "Do it again" : "Start"}</button>` +
+            `<select data-skip="${esc(t.id)}" aria-label="Skip"><option value="">Skip because</option>${st.reasons.map((x) => `<option>${esc(x)}</option>`).join("")}</select>` +
+            '<button type="button" class="act" data-do="mark">Mark</button></div>' : '<div class="box"><div class="say">Every test is done</div></div>') +
+          `<div class="list"><div class="dim">${p.done} of ${p.all} done${p.check ? `, ${p.check} to check` : ""}</div>` +
+          st.tests.map((x) => `<button type="button" data-do="pick" data-id="${esc(x.id)}"><span>${esc(x.title)}</span><span class="tag ${GOOD.includes(x.state) ? "ok" : x.state === "todo" ? "" : "warn"}"${x.state === "todo" ? " hidden" : ""}>${WORD[x.state] || ""}</span></button>`).join("") + "</div>");
+      }
+      put($("slots"), st.slots.map((s) => `<label class="${s.have ? "have" : ""}"><span>${esc(s.label)}</span><small>${sending[s.key] ? "Sending" : s.have ? "Taken" : "Tap to take"}</small>` +
+        `<input type="file" accept="image/*" capture="environment" data-slot="${esc(s.key)}" /></label>`).join(""));
+    }
+    function tick() {
+      const r = st && st.open && st.test, n = $("left");
+      if (!n || !r || !r.running) return;
+      const since = (performance.now() - at) / 1000;
+      n.textContent = r.stage === "check" ? "" : r.left == null ? mmss(r.elapsed + since) : r.left - since > 90 ? mmss(r.left - since) : Math.max(0, Math.ceil(r.left - since));
+    }
+    /** 2560 pixels read a VIN plate; twelve megapixels only take longer to send. */
+    async function smaller(file) {
+      try {
+        const b = await createImageBitmap(file, { imageOrientation: "from-image" }), k = Math.min(1, 2560 / Math.max(b.width, b.height));
+        if (k === 1 && file.size < 3e6) return file;
+        const c = document.createElement("canvas");
+        c.width = Math.round(b.width * k); c.height = Math.round(b.height * k);
+        c.getContext("2d").drawImage(b, 0, 0, c.width, c.height);
+        return await new Promise((ok) => c.toBlob((x) => ok(x || file), "image/jpeg", 0.9));
+      } catch (e) { return file; }
+    }
+    async function photo(slot, file) {
+      sending[slot] = 1; draw();
+      try {
+        const fd = new FormData();
+        fd.append("slot", slot); fd.append("file", await smaller(file), "photo.jpg");
+        const r = await fetch(base + "/photo", { method: "POST", body: fd }).then((x) => x.json());
+        if (r.ok) { buzz(40); say(r.label + " is in the session"); } else say(r.error || "The photo was not taken in", true);
+      } catch (e) { say("The photo did not arrive", true); }
+      delete sending[slot]; look();
+    }
+    async function awake() { try { lock = await navigator.wakeLock.request("screen"); } catch (e) { /* needs https on most phones */ } }
+
+    document.addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-do]");
+      if (!b) return;
+      const t = b.dataset.id;
+      if (b.dataset.do === "pick") { chosen = t; draw(); scrollTo(0, 0); } else { awake(); act({ do: b.dataset.do, test: t }); }
+    });
+    document.addEventListener("change", (e) => {
+      const n = e.target;
+      if (n.dataset.slot && n.files[0]) photo(n.dataset.slot, n.files[0]);
+      if (n.dataset.skip && n.value) act({ do: "skip", test: n.dataset.skip, reason: n.value });
+    });
+    for (const [tab, pane] of [["tabTests", "tests"], ["tabPhotos", "photos"]]) $(tab).addEventListener("click", () => {
+      for (const x of ["tests", "photos"]) $(x).hidden = x !== pane;
+      for (const x of ["tabTests", "tabPhotos"]) $(x).className = x === tab ? "on" : "";
+    });
+    look(); setInterval(look, 700); setInterval(tick, 200);
+  </script>
+</body>
+</html>

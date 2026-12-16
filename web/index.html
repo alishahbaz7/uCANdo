@@ -47,6 +47,9 @@
     <button type="button" class="ui-chip update-chip" id="updateChip" hidden>
       <span class="ui-chip-dot"></span><span id="updateChipT">Update</span>
     </button>
+    <button type="button" class="ui-chip rec-chip" id="studioChip" hidden>
+      <span class="ui-chip-dot"></span><span id="studioChipT">Studio recording</span>
+    </button>
     <button type="button" class="ui-chip rec-chip" id="recChip" hidden data-tip="Recording to disk. Click to stop and save.">
       <span class="ui-chip-dot"></span><span id="recChipT">Recording</span>
     </button>
@@ -86,6 +89,78 @@
         </div>
         <div id="dashGroups"></div>
         <div id="dashEmpty" class="empty-anim"></div>
+      </section>
+
+      <!-- ============ Capture studio (web/studio.js builds what is inside) ============ -->
+      <section id="view-studio" class="view hidden">
+        <div id="stHome">
+          <div class="toolbar">
+            <div class="cv-search"><span data-icon="search"></span><input id="stSearch" placeholder="Search" aria-label="Search sessions" /></div>
+            <span id="stCount" class="ui-count"></span>
+            <span class="spacer"></span>
+            <input type="file" id="stZipFile" accept=".zip" hidden />
+            <button type="button" class="btn btn-ico" id="btnStFolder" data-do="folder" aria-haspopup="menu" data-tip="Where the sessions are kept: a plain folder for each vehicle, which can be opened, copied or put on a shared drive.">
+              <span data-icon="folder"></span><span>Folder</span></button>
+            <button type="button" class="btn btn-ico" data-do="upload-zip" data-tip="A session somebody shared with you: its zip becomes a session here.">
+              <span data-icon="upload"></span><span>Upload session</span></button>
+            <button type="button" class="btn btn-ico btn-primary" data-do="new"><span data-icon="plus"></span><span>New session</span></button>
+          </div>
+          <div id="stHomeNote"></div>
+          <div class="panel">
+            <div class="panel-head"><span class="ph-t" data-tip="A session is one recording of one vehicle: its details, photos, readings, tests and everything that was on the bus.">Sessions</span>
+              <span class="ph-tools"><span id="stFolderPath" class="ui-count st-path"></span></span></div>
+            <div class="table-wrap">
+              <table class="data-table" id="stTable"><thead><tr><th>Vehicle</th><th>Fuel</th><th>VIN</th><th>Registration</th><th>Started</th><th>Recorded by</th>
+                <th class="num">Tests</th><th class="num">Photos</th><th class="num">Recorded</th><th></th></tr></thead><tbody></tbody></table>
+            </div>
+          </div>
+          <div class="panel" id="stSharedPanel" hidden>
+            <div class="panel-head"><span class="ph-t" data-tip="Zip files made with Share. They stay in the _shared folder until you delete them there.">Shared files</span>
+              <span class="ph-tools"><button type="button" class="btn-mini" data-do="reveal" data-id="_shared"><span data-icon="folder"></span><span>Show in folder</span></button></span></div>
+            <div class="table-wrap h-30">
+              <table class="data-table" id="stSharedTable"><thead><tr><th>File</th><th>Made</th><th class="num">Size</th><th></th></tr></thead><tbody></tbody></table>
+            </div>
+          </div>
+        </div>
+
+        <div id="stNew" hidden>
+          <div class="toolbar"><h2 class="st-h">New session</h2><span class="spacer"></span>
+            <button type="button" class="btn" data-do="new-cancel">Cancel</button>
+            <button type="button" class="btn btn-ico btn-primary" data-do="create"><span data-icon="arrow-right"></span><span>Create session</span></button></div>
+          <div id="stNewForm"></div>
+        </div>
+
+        <div id="stSession" hidden>
+          <div id="stHead" class="st-head"></div>
+          <div class="toolbar st-tabs">
+            <div id="stTabs" class="segbar" role="radiogroup" aria-label="Part of the session"></div>
+            <div id="stProgress" class="st-progress"></div>
+          </div>
+          <div id="stPane-vehicle" class="st-pane" hidden></div>
+          <div id="stPane-connection" class="st-pane" hidden></div>
+          <div id="stPane-photos" class="st-pane" hidden>
+            <input type="file" id="stPhotoFile" accept="image/*,.heic" multiple hidden />
+            <div class="st-two">
+              <div class="panel"><div class="panel-head"><span class="ph-t" data-tip="Click a photo place, or drop files on it. With the phone, photos go straight in.">Photos <span id="stPhotoCount" class="ui-count"></span></span>
+                <span class="ph-tools"><button type="button" class="btn-mini" data-do="phone"><span data-icon="phone"></span><span>Use a phone</span></button></span></div>
+                <div id="stPhotos" class="st-photos"></div></div>
+              <div class="panel"><div class="panel-head"><span class="ph-t" data-tip="Numbers read from the cluster or an app while the bus is recorded. Two different readings prove which signal it is.">Readings <span id="stReadCount" class="ui-count"></span></span>
+                <span class="ph-tools"><button type="button" class="btn-mini" data-do="read"><span data-icon="plus"></span><span>Add reading</span></button></span></div>
+                <div class="table-wrap"><table class="data-table" id="stReadings"><thead><tr><th>Time</th><th>Read</th><th>From</th><th></th></tr></thead><tbody></tbody></table></div></div>
+            </div>
+          </div>
+          <div id="stPane-tests" class="st-pane" hidden>
+            <div class="st-work">
+              <div class="panel st-listp">
+                <div class="panel-head"><div id="stSets" class="segbar segbar-sm" role="radiogroup" aria-label="Which tests" data-tip="Quick: the signals every project asks for. Standard adds comfort, lamps and a drive. Full adds everything this vehicle has."></div>
+                  <span class="ph-tools"><button type="button" class="btn-mini" data-do="own" data-tip="A test of your own: a name, its states and how often."><span data-icon="plus"></span><span>Own test</span></button></span></div>
+                <div id="stList" class="st-list"></div>
+              </div>
+              <div class="panel st-stagep"><div id="stStage" class="st-stage" aria-live="polite"></div></div>
+            </div>
+          </div>
+          <div id="stPane-review" class="st-pane" hidden></div>
+        </div>
       </section>
 
       <!-- ===== CAN Logger ===== -->
@@ -1060,7 +1135,82 @@ Never reported: CAN frames, IDs, payloads, signal values, DBCs, log files or the
       <button type="button" class="btn btn-primary btn-ico" id="btnUpdGo"></button></div>
   </dialog>
 
+  <!-- Capture studio: numbers read from the cluster -->
+  <dialog id="stReadDlg" class="ui-dlg st-dlg-wide">
+    <form method="dialog" id="stReadForm">
+      <div class="ui-dlg-head"><h2>Reading</h2><span class="spacer"></span><span id="stReadAt" class="ui-count" data-tip="What was on the bus at this moment is kept with the reading, however long the typing takes."></span></div>
+      <div class="ui-dlg-body">
+        <div id="stReadNote"></div>
+        <div id="stReadFields" class="st-form"></div>
+        <div class="st-form">
+          <label class="st-f">Other<input id="stReadOtherL" maxlength="40" spellcheck="false" placeholder="Name" /></label>
+          <label class="st-f">Value<input id="stReadOtherV" maxlength="40" spellcheck="false" /></label>
+          <label class="st-f">Unit<input id="stReadOtherU" maxlength="10" spellcheck="false" /></label>
+          <label class="st-f">Read from<select id="stReadFrom"><option>Cluster</option><option>Infotainment</option><option>Maker's app</option><option>Meter</option><option>Scan tool</option><option>Telematics unit</option></select></label>
+          <label class="st-f st-f-wide">Note<input id="stReadText" maxlength="200" /></label>
+        </div>
+      </div>
+      <div class="ui-dlg-foot"><button type="button" class="btn" id="btnStReadMore">Show all</button><span class="spacer"></span>
+        <button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+    </form>
+  </dialog>
+
+  <!-- Capture studio: a test of one's own -->
+  <dialog id="stOwnDlg" class="ui-dlg">
+    <form method="dialog" id="stOwnForm">
+      <div class="ui-dlg-head"><h2>Own test</h2></div>
+      <div class="ui-dlg-body">
+        <label class="ui-dlg-field"><span class="is-must">What is switched</span><input id="stOwnTitle" aria-required="true" maxlength="60" placeholder="Seat heater" /></label>
+        <label class="ui-dlg-field" data-tip="Two or more, with commas. The test starts in the first one.">States<input id="stOwnStates" maxlength="200" value="Off, On" /></label>
+        <label class="ui-dlg-field">Start with<input id="stOwnStart" maxlength="160" placeholder="Ignition on" /></label>
+        <div class="st-form">
+          <label class="st-f">Times<input id="stOwnCycles" type="number" min="2" max="20" value="5" /></label>
+          <label class="st-f" data-tip="By time: uCANdo gives the rhythm. When done: you say when each step is done, for anything slow or far from the laptop.">Goes on<select id="stOwnPace"><option value="auto">By time</option><option value="tap">When done</option></select></label>
+        </div>
+      </div>
+      <div class="ui-dlg-foot"><span class="spacer"></span><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn btn-primary">Add test</button></div>
+    </form>
+  </dialog>
+
+  <!-- Capture studio: share -->
+  <dialog id="stShareDlg" class="ui-dlg">
+    <div class="ui-dlg-head"><h2>Share session</h2></div>
+    <div class="ui-dlg-body">
+      <div id="stShareAsk" class="st-switches">
+        <label class="set-view"><span class="set-view-l">Private details</span><input type="checkbox" class="ui-switch" id="stSharePrivate" aria-label="Private details" /></label>
+        <label class="set-view"><span class="set-view-l">Whole recording</span><input type="checkbox" class="ui-switch" id="stShareRec" checked aria-label="Whole recording" /></label>
+        <ul id="stShareOut" class="st-out"></ul>
+      </div>
+      <div id="stShareDone" hidden></div>
+    </div>
+    <div class="ui-dlg-foot"><span class="spacer"></span><button type="button" class="btn" data-close>Close</button>
+      <button type="button" class="btn btn-ico btn-primary" id="btnStShareGo"><span data-icon="share"></span><span>Make zip</span></button></div>
+  </dialog>
+
+  <!-- Capture studio: the phone -->
+  <dialog id="stPhoneDlg" class="ui-dlg">
+    <div class="ui-dlg-head"><h2 data-tip="The phone and this PC must be on one network: this PC on the phone's hotspot, the phone on this PC's, or both on the same Wi-Fi. No internet is needed. The phone can take photos, show the current step and press its buttons, nothing else. The address is this PC's own, not on the internet, and works until it is switched off.">Use your phone</h2><span class="spacer"></span><span id="stPhoneState" class="tag"></span></div>
+    <div class="ui-dlg-body" id="stPhoneBody"></div>
+    <div class="ui-dlg-foot"><button type="button" class="btn" id="btnStPhoneOff" hidden>Switch off</button><span class="spacer"></span><button type="button" class="btn btn-primary" data-close>Close</button></div>
+  </dialog>
+
+  <!-- Capture studio: one photo, large -->
+  <dialog id="stPhotoDlg" class="ui-dlg st-dlg-photo">
+    <div class="ui-dlg-head"><h2 id="stPhotoTitle"></h2><span class="spacer"></span><span id="stPhotoFacts" class="ui-count"></span></div>
+    <div class="ui-dlg-body"><img id="stPhotoBig" alt="" /></div>
+    <div class="ui-dlg-foot"><button type="button" class="btn btn-danger" id="btnStPhotoDel">Remove</button><span class="spacer"></span>
+      <a class="btn btn-ico" id="stPhotoGet" download><span data-icon="download"></span><span>Download</span></a><button type="button" class="btn" data-close>Close</button></div>
+  </dialog>
+
+  <!-- Capture studio: two sessions side by side -->
+  <dialog id="stCompareDlg" class="ui-dlg st-dlg-wide">
+    <div class="ui-dlg-head"><h2>Compare sessions</h2></div>
+    <div class="ui-dlg-body"><label class="ui-dlg-field"><span id="stCompareA"></span><select id="stCompareB" aria-label="Compare with"></select></label><div id="stCompareOut"></div></div>
+    <div class="ui-dlg-foot"><span class="spacer"></span><button type="button" class="btn btn-primary" data-close>Close</button></div>
+  </dialog>
+
   <script src="/shell.js?v=__VER__"></script>
   <script src="/app.js?v=__VER__"></script>
+  <script src="/studio.js?v=__VER__"></script>
 </body>
 </html>

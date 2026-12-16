@@ -45,6 +45,8 @@ const NAV = [
       desc: "Live values decoded from standard protocols (OBD-II, J1939), with no DBC needed." },
   ] },
   { group: "Capture", items: [
+    { id: "studio", label: "Capture studio", icon: "car",
+      desc: "Record a vehicle step by step: its details and photos, guided tests that check themselves, and a folder for every session that can be shared." },
     { id: "logger", label: "CAN logger", icon: "list",
       desc: "Live capture with per-ID statistics, recorded to .asc, .blf or .csv." },
     { id: "replay", label: "TX replay", icon: "replay",
@@ -159,6 +161,7 @@ function openView(view) {
   if (view === "automation") renderAutomation();
   if (view === "scheduler") pollTx();
   if (view === "cloud") ccRefresh();
+  if (view === "studio") Studio.open();
   // A DBC can arrive from elsewhere (OEM database → Apply, Identify and apply,
   // the DBC builder): the list must reflect it the moment the view opens.
   if (view === "signals") refreshSigList();
@@ -605,6 +608,7 @@ function startPolling(view) {
   // The TX view's playback state rides the WebSocket, but the "on the wire"
   // preview is its own REST read, so it needs a poll of its own.
   else if (view === "replay") pollTimer = setInterval(txWire.poll, 500);
+  else if (view === "studio") pollTimer = setInterval(Studio.poll, 250);
 }
 // A transient message, as a toast (the pre-1.6 footer status bar). Wording that
 // reports a failure gets the red tone, so the 70-odd callers need no change.
@@ -696,6 +700,14 @@ async function stopRecording() {
   const r = await POST("/api/logger/record/stop");
   if (r.path) setStatus(`Saved ${Number(r.frames || 0).toLocaleString()} frames → ${r.path}`);
 }
+// Capture studio records in the background of every view: the banner says so, and leads back.
+function paintStudioChip(s) {
+  $("studioChip").hidden = !s || state.view === "studio";
+  if (!s) return;
+  $("studioChipT").textContent = s.lost ? "Adapter lost" : s.test ? "Test running" : "Studio recording";
+  $("studioChip").dataset.tip = `${s.title}${s.test ? ": " + s.test : ""}. Click to open Capture studio.`;
+}
+$("studioChip").addEventListener("click", () => openView("studio"));
 $("btnRecord").addEventListener("click", () => {
   if (state.recording) return void stopRecording();
   $("recordDlg").showModal();
@@ -728,13 +740,14 @@ function renderLogger(snap) {
   $("btnConnect").hidden = state.connected;
   $("busChip").hidden = !state.connected;
   $("btnRecord").disabled = !state.connected;
-  $("btnRecord").hidden = state.recording;
+  $("btnRecord").hidden = state.recording || !!snap.studio;      // the studio records this bus already
   $("recChip").hidden = !state.recording;
   $("recBadge").classList.toggle("hidden", !state.recording);
   if (state.recording) {
     $("recChipT").textContent = `Recording · ${(snap.record_frames || 0).toLocaleString()} frames`;
   }
 
+  paintStudioChip(snap.studio);
   if (snap.replay) renderReplay(snap.replay);
   if (!snap.running) return;
 
@@ -1152,17 +1165,18 @@ $("btnTxScenarioSave").addEventListener("click", async () => {
   await refreshScenarios(name);
   setStatus(`Saved scenario “${name}”`);
 });
-$("btnTxScenarioLoad").addEventListener("click", async () => {
-  const name = $("txScenario").value; if (!name) return;
+/** A saved scenario, ready to play. Also what Capture studio's "TX replay" opens. */
+async function loadScenario(name) {
   const r = await POST("/api/tx/load", { name });
-  if (!r.ok) return setStatus(r.error);
-  txItems = r.meta.items.map((it) => ({
-    path: it.path, repeat: it.repeat, network: it.network,
-    gap_before_ms: $("txAutoGap").checked ? "auto" : 0,
-  }));
+  if (!r.ok) { setStatus(r.error); return false; }
+  txItems = r.items;
+  $("txAutoGap").checked = txItems.some((it) => it.gap_before_ms === "auto");
+  txBaud = (txItems[0] && txItems[0].baud) || null;
   showReplayMeta(r);
   renderTxItems(r.meta.items);
-});
+  return true;
+}
+$("btnTxScenarioLoad").addEventListener("click", () => { if ($("txScenario").value) loadScenario($("txScenario").value); });
 $("btnTxScenarioDelete").addEventListener("click", async () => {
   const name = $("txScenario").value; if (!name) return;
   if (!(await UI.confirm({ title: "Delete scenario?", text: `The saved scenario “${name}” will be removed.`,
@@ -1261,12 +1275,12 @@ function paintPlayButton(st) {
 $("btnPlay").addEventListener("click", () => {
   const mode = $("btnPlay").dataset.mode || "play";
   if (mode === "pause") return void POST("/api/replay/pause");
-  if (mode === "resume") return void POST("/api/replay/resume");
+  if (mode === "resume") return void POST("/api/replay/resume").then((r) => { if (!r.ok) setStatus(r.error); });
   POST("/api/replay/play", { speed: parseFloat($("speedRange").value), repeat: replayPasses() })
     .then((r) => { if (!r.ok) setStatus(r.error); });
 });
 $("btnStop").addEventListener("click", () => POST("/api/replay/stop"));
-$("btnStep").addEventListener("click", () => POST("/api/replay/step"));
+$("btnStep").addEventListener("click", () => POST("/api/replay/step").then((r) => { if (!r.ok) setStatus(r.error); }));
 $("speedRange").addEventListener("input", () => {
   $("speedLabel").textContent = parseFloat($("speedRange").value).toFixed(1) + "×";
   POST("/api/replay/speed", { speed: parseFloat($("speedRange").value) });

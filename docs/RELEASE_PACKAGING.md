@@ -24,6 +24,10 @@ then writes to `dist\`:
 | `notes.md` | this version's `CHANGELOG.md` section: the release text, and the offer's notes |
 | `uCANdo-v<version>\` | the same install, runnable from here (a `data\` made by running it survives rebuilds) |
 
+**Build a release from a clean checkout of its commit** (`git worktree add <folder> v<version>`, then
+this repo's `.venv\Scripts\python.exe packaging\build_release.py --rebuild` in it): the bundle takes
+all of `oem_packs\`, so a pack that is not committed yet would be published inside the zip.
+
 The version comes from `ucando.__version__`, so bump that first, and write its `CHANGELOG.md`
 section — the build refuses an empty one, because a copy would be offered an update with no notes.
 

@@ -17,6 +17,8 @@ NAME = release_name()
 datas = [
     (os.path.join(ROOT, "web"), "web"),
     (os.path.join(ROOT, "ucando", "protocols"), os.path.join("ucando", "protocols")),
+    # Capture studio's tests: what to ask of which vehicle
+    (os.path.join(ROOT, "ucando", "capture", "data"), os.path.join("ucando", "capture", "data")),
     # server.py seeds the OEM DB from BUNDLE/oem_packs on every start; without
     # this the packaged app ships an empty OEM Database.
     (os.path.join(ROOT, "oem_packs"), "oem_packs"),

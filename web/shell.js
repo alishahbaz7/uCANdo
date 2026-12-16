@@ -102,6 +102,14 @@
     "file": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/>',
     "star": '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9Z"/>',
     "pin": '<path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3Z"/>',
+    "car": '<path d="M3 16v-3.5l2-1L7 7h9l3 4.5 2 1V16"/><path d="M5 11.5h14"/><circle cx="7.5" cy="16.5" r="2"/><circle cx="16.5" cy="16.5" r="2"/><path d="M9.5 16.5h5"/>',
+    "camera": '<path d="M4 8h3l1.8-2.5h6.4L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.5"/>',
+    "phone": '<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/>',
+    "folder": '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z"/>',
+    "volume": '<path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4Z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/>',
+    "volume-off": '<path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4Z"/><path d="m16 9.5 5 5"/><path d="m21 9.5-5 5"/>',
+    "flag": '<path d="M5 21V4"/><path d="M5 4.5c4-2 7 2 13 0v9c-6 2-9-2-13 0"/>',
+    "share": '<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="m8.2 10.8 7.6-4.1"/><path d="m8.2 13.2 7.6 4.1"/>',
     "send": '<path d="M21 3 10.5 13.5"/><path d="m21 3-6.5 18-4-7.5L3 9.5Z"/>',
   };
   const svg = (body, cls) =>
@@ -471,6 +479,100 @@
     if (first) first.focus();
   }
 
+  // ---- a field with a list that is not the limit of it --------------------------------------------
+  // opts: items() the list, add the wording of its last row, added(value) a value the list did not have.
+  // What is typed counts as it is; the last row says so, because a plain list looks like all there is.
+  function combo(input, opts) {
+    let box = null, typed = false, at = -1;
+    const low = (s) => s.trim().toLowerCase();
+    const close = () => {
+      if (!box) return;
+      box.remove(); box = null; at = -1;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+      window.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("resize", close);
+    };
+    const scrolled = (e) => { if (box && !box.contains(e.target)) close(); };
+    const set = (value, isNew) => {
+      close();
+      if (isNew && opts.added) opts.added(value);
+      input.value = value;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    const ask = async () => {
+      close();
+      const v = ((await promptDlg({ title: opts.add, label: opts.label, action: "Add" })) || "").trim();
+      if (v) set(opts.items().find((x) => low(x) === low(v)) || v, !opts.items().some((x) => low(x) === low(v)));
+      input.focus();
+    };
+    const mark = (i) => {
+      const rows = Array.from(box.querySelectorAll(".ui-menu-item"));
+      at = (i + rows.length) % rows.length;
+      rows.forEach((r, k) => r.classList.toggle("is-at", k === at));
+      rows[at].scrollIntoView({ block: "nearest" });
+      input.setAttribute("aria-activedescendant", rows[at].id);
+    };
+    const open = () => {
+      const had = !!box, now = input.value.trim(), all = opts.items();
+      if (!had) {
+        box = document.createElement("div");
+        box.className = "ui-menu ui-combo-list";
+        box.id = "ui-combo-open";
+        box.setAttribute("role", "listbox");
+        box.addEventListener("mousedown", (e) => e.preventDefault());       // the field keeps the cursor
+        document.body.appendChild(box);
+        window.addEventListener("scroll", scrolled, true);
+        window.addEventListener("resize", close);
+        input.setAttribute("aria-expanded", "true");
+        input.setAttribute("aria-controls", box.id);
+      }
+      at = -1;
+      const row = (label, run, cls) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.tabIndex = -1; b.className = "ui-menu-item" + (cls || "");
+        b.id = "ui-combo-" + box.querySelectorAll(".ui-menu-item").length;
+        b.setAttribute("role", "option");
+        b.setAttribute("aria-selected", String(cls === " is-on"));
+        b.innerHTML = cls === " is-add" ? ico("plus") : '<span class="ui-menu-dot" aria-hidden="true"></span>';
+        b.appendChild(document.createTextNode(label));
+        b.addEventListener("click", run);
+        return b;
+      };
+      const list = document.createElement("div");
+      list.className = "ui-combo-rows";
+      box.replaceChildren(list);
+      for (const x of typed && now ? all.filter((x) => low(x).includes(low(now))) : all) list.appendChild(row(x, () => set(x), low(x) === low(now) ? " is-on" : ""));
+      const isNew = typed && now && !all.some((x) => low(x) === low(now));
+      box.appendChild(isNew ? row(`Add “${now}”`, () => set(now, true), " is-add") : row(opts.add, ask, " is-add"));
+      const r = input.getBoundingClientRect(), under = window.innerHeight - r.bottom - 14, over = r.top - 14, up = under < 220 && over > under;
+      box.style.minWidth = Math.max(210, r.width) + "px";
+      list.style.maxHeight = Math.min(300, (up ? over : under) - 50) + "px";
+      box.style.left = Math.max(8, Math.min(r.left, window.innerWidth - box.offsetWidth - 8)) + "px";
+      box.style.top = (up ? r.top - box.offsetHeight - 6 : r.bottom + 6) + "px";
+      const on = list.querySelector(".is-on");
+      if (on) on.scrollIntoView({ block: "nearest" });
+    };
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-expanded", "false");
+    input.addEventListener("click", () => { if (box) return close(); typed = false; open(); });
+    input.addEventListener("input", () => { typed = true; open(); });
+    input.addEventListener("blur", close);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!box) { typed = false; open(); }
+        if (at < 0) at = Array.from(box.querySelectorAll(".ui-menu-item")).findIndex((r) => r.classList.contains("is-on"));   // from where it is now
+        mark(at < 0 && e.key === "ArrowUp" ? -1 : at + (e.key === "ArrowDown" ? 1 : -1));
+      } else if (e.key === "Escape" && box) { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === "Enter" && box) {
+        e.preventDefault();
+        if (at >= 0) box.querySelectorAll(".ui-menu-item")[at].click(); else close();
+      }
+    });
+  }
+
   // ---- toast: one transient line, bottom right ---------------------------------------------------
   // What the pre-1.6 status bar said. The same text again within a moment is not news, so it only
   // keeps the line up; anything new replaces it.
@@ -565,6 +667,6 @@
     icons: ICONS, ico, icon, paint, setLabel, esc, store,
     theme: () => themeChoice, resolvedTheme, setTheme, onTheme: (fn) => themeListeners.push(fn), THEMES,
     railMode: () => railMode, setRailMode, RAIL_MODES,
-    resizable, menu: menuAt, confirm: confirmDlg, notice: noticeDlg, prompt: promptDlg, toast,
+    resizable, combo, menu: menuAt, confirm: confirmDlg, notice: noticeDlg, prompt: promptDlg, toast,
   };
 })();

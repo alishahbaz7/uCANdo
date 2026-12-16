@@ -87,6 +87,11 @@ class CanLogger:
         self._tap_errors: set = set()
         self._writer_error_logged = False
 
+        # Error frames are the bus complaining, not a message: counted, never listed as a CAN ID.
+        self.error_frames = 0
+        # Why the last read failed (the adapter was pulled), or None while reads work.
+        self.read_error: Optional[str] = None
+
     # ----- lifecycle -------------------------------------------------------
     def start(self) -> None:
         if self._running:
@@ -112,9 +117,14 @@ class CanLogger:
             except Exception as exc:
                 # A read error usually means the bus went away; back off briefly.
                 _log.debug("recv error (bus may be down): %s", exc)
+                self.read_error = str(exc) or type(exc).__name__
                 time.sleep(0.1)
                 continue
+            self.read_error = None
             if msg is None:
+                continue
+            if getattr(msg, "is_error_frame", False):
+                self.error_frames += 1
                 continue
             self._ingest(msg)
 
@@ -237,6 +247,7 @@ class CanLogger:
                 "recording": self._writer is not None,
                 "record_path": self._record_path,
                 "record_frames": self._record_count,
+                "error_frames": self.error_frames,
                 "ids": ids,
                 "recent": recent,
             }
@@ -267,6 +278,7 @@ class CanLogger:
     def clear(self) -> None:
         with self._lock:
             self.total = 0
+            self.error_frames = 0
             self._recent.clear()
             self._fps_window.clear()
             self._ids.clear()

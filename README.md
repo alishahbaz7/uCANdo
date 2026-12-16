@@ -3,13 +3,23 @@
 > **India-first, fleet/telematics-focused CAN bus workbench.**
 > One tool. Any adapter. Log → Decode → Analyse → Reverse-engineer → Transmit.
 
-[![version](https://img.shields.io/badge/release-v1.6.0-brightgreen)](#release-history)
+[![version](https://img.shields.io/badge/release-v1.8.0-brightgreen)](#release-history)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-green)](https://fastapi.tiangolo.com/)
 
 ---
 
-## What's New — v1.6 *(current)*
+## What's New — v1.8 *(current)*
+
+| Feature | Details |
+|---|---|
+| **Capture studio** | Collects a vehicle's logs with a guide: the vehicle form builds the test list (petrol, diesel, CNG, bi-fuel, hybrid or electric), each test says what to do and when, and is checked the moment it ends (*Seen 5 of 5*). The whole session is recorded, listen-only where the adapter can. Photos, cluster readings, a phone as camera and second screen, a folder of sessions to share, findings as DBC / Excel / OEM profile (`docs/CAPTURE_STUDIO_PLAN.md`) |
+| **The car again, on the bench** | Any recorded session plays back through *TX replay* in two clicks, the whole recording or the tests only |
+| **Cloud check** | The platform's raw log against a signal definition and a CAN log, byte for byte: what the device reported, what never reached the cloud, missing or late packets; as a matrix and as Excel |
+| **Signal viewer: Tiles and Bytes** | The views of *Transmit signal*, live and at any point of an uploaded log |
+| **Converter** | Checks a Signature JSON, compares and merges two definitions, repairs a JSON that does not open. JSON offsets are unsigned and subtracted, as the cloud does it |
+
+## What's New — v1.6
 
 | Feature | Details |
 |---|---|
@@ -87,6 +97,7 @@
 ## Features
 
 ### Capture & Replay
+- **Capture studio** — guided log collection for a whole vehicle: the tests it needs, step by step, each checked at once; photos, cluster readings, phone as camera, and a folder of sessions to share (`docs/CAPTURE_STUDIO_PLAN.md`)
 - **CAN Logger** — live capture, per-ID stats (count, EMA period, last payload), record `.asc` / `.blf` / `.csv`
 - **TX Replay** — load a log file, play / pause / loop / speed control / filter / step-by-step
 - **TX Scheduler** — cyclic or one-shot predefined frame transmission

@@ -55,8 +55,11 @@ class BusManager:
 
     def connect(self, hw: str, channel: str, bitrate: int = 500_000,
                 fd: bool = False, simulate: bool = True,
-                echo_tx: bool = False) -> dict:
+                echo_tx: bool = False, listen_only: bool = False) -> dict:
         """Open a bus.
+
+        *listen_only* watches without acknowledging or sending, so a car's bus is not disturbed
+        (Capture studio's default). ``conn["listen_only"]`` says what the adapter really does.
 
         *echo_tx* asks the driver to loop our own transmitted frames back into
         the receive path (``receive_own_messages``). That turns "what we sent"
@@ -76,17 +79,22 @@ class BusManager:
                 self.sim.start()
 
             extra = {"receive_own_messages": True} if echo_tx else {}
-            self.iface = create_interface(hw, channel, bitrate=bitrate, fd=fd, **extra)
+            self.iface = create_interface(hw, channel, bitrate=bitrate, fd=fd,
+                                          listen_only=listen_only, **extra)
             self.logger = CanLogger(self.iface, taps=self._taps)
             self.logger.start()
             self.conn = {
                 "hw": hw, "channel": str(channel), "bitrate": bitrate,
                 "fd": fd, "simulated": bool(self.sim and self.sim.running),
-                "echo_tx": bool(echo_tx),
+                "echo_tx": bool(echo_tx), "listen_only": self.iface.listen_only,
             }
             self._wanted = {"hw": hw, "channel": channel, "bitrate": bitrate, "fd": fd,
-                            "simulate": simulate, "echo_tx": echo_tx}
+                            "simulate": simulate, "echo_tx": echo_tx, "listen_only": listen_only}
             return dict(self.conn)
+
+    def wanted(self) -> Optional[dict]:
+        """The settings this bus was asked for, to open it again in another way."""
+        return dict(self._wanted) if self._wanted else None
 
     def disconnect(self) -> dict:
         with self._lock:

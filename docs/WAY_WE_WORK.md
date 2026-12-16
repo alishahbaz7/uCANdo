@@ -55,6 +55,12 @@ directly. The capture → decode → RE → transmit loop is the spine. Read `CL
   explanations are hold-tips (`data-tip`, shown after a 5 s hold) or an empty state with the
   action that fixes it. Facts and actions only.
 - Terminology: **Upload / Download** (never Import/Export).
+- **Fields that must be filled in carry an asterisk**, and only those. A list of choices always
+  lets me add what is not in it, and offers it the next time.
+- **If I have to ask what a window is for, its words are wrong.** An address or a code on screen
+  says what it opens and where it comes from.
+- **Think of the place it is used in**: at a car there is no office Wi-Fi, one person, and a laptop
+  on the seat. The phone's hotspot is the network.
 - **House dialogs only** (`UI.confirm` / `UI.prompt` / `UI.notice`), never the browser's;
   destructive actions red and confirmed.
 - **Text on screen can be selected and copied.**
@@ -64,6 +70,10 @@ directly. The capture → decode → RE → transmit loop is the spine. Read `CL
   and the screenshots read in both themes — then left uncommitted until I say commit.
 
 ## Reverse-engineering method I expect
+- **Collect with Capture studio**, not by hand: it guides each test, checks it on the spot and
+  keeps the whole session, so a test that failed is found at the car and not a day later.
+- **A recorded session must be able to mimic the car** on the bench later (*TX replay*): same
+  frames, same bytes, same timing.
 - **Decode by finding the pattern, then prove it byte-exact against ground truth**
   (e.g. multiplier/divider from a binary record must match the XML; a bit layout must
   reproduce a validated dash value).

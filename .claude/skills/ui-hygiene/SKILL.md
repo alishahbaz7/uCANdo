@@ -10,9 +10,11 @@ uCANdo follows the house UI every one of this user's utilities shares — the us
 the *why* behind the look; this skill is what is specific to uCANdo, and **wins where the two
 differ**. Brought onto the house design in v1.6.0 — the plan of record is `docs/UI_REDESIGN_v1.6.md`.
 
-The UI is **plain `web/*.{html,css,js}` — no framework, no build step, no CDN**. Four files:
+The UI is **plain `web/*.{html,css,js}` — no framework, no build step, no CDN**. Five files:
 `index.html` (markup), `style.css` (tokens + kit), `shell.js` (`window.UI`, the frame), `app.js`
-(views). The app ships as a PyInstaller bundle run offline; a toolchain is one more thing to break.
+(views), `studio.js` (Capture studio: one view large enough for its own file, entered through
+`Studio.open()` / `Studio.poll()` only). `phone.html` is a page of its own for a phone's browser,
+served by `capture/phone.py` without the app around it: its colours live in it. The app ships as a PyInstaller bundle run offline; a toolchain is one more thing to break.
 If something seems to need npm, a bundler, a framework or a chart library, say so and ask.
 
 ## 1. Tokens and theme — never hard-code a colour
@@ -111,6 +113,7 @@ from that table is a promise that it works as-is.**
 | `UI.confirm({title, text, action, tone:"danger"})` / `UI.notice` / `UI.prompt({title,label,value})` | **never `window.confirm/prompt/alert`** |
 | `UI.menu(anchor, title, items, opts)` | a small menu (bus chip, theme, Sidebar control) |
 | `UI.toast(text, tone)` — via `setStatus()` | the transient line bottom right (failure wording → red automatically) |
+| `UI.combo(input, {items, add, label, added})` | a field with a list that also takes what is not in it: the last row is *Add …*. Not `<datalist>`, which looks like all there is (the user, 16-12-2026) |
 | `UI.resizable(target, opts)` | drag an edge between a min and a max, remembered, double-click resets |
 | `UI.setTheme / theme / resolvedTheme / onTheme`, `UI.setRailMode / railMode` | theme and rail |
 | `UI.esc(s)` | escape anything you did not write before putting it in `innerHTML` |
@@ -135,6 +138,8 @@ All `localStorage` goes through `UI.store` (`ucando.` prefix, every access in tr
 - **Lines:** `warnLine(html)` / `badLine(html)` (icon + text) for advisories and failures;
   `.muted-line` for a status line; `.ui-count` for a count beside a heading; `.sub-h` / `.sec-h`
   for a title inside a card; `.ui-notice.ok/.warn/.bad/.muted` for a standing fact with its action.
+- **Required fields** carry `.is-must` on the label text (a red asterisk; the user, 16-12-2026) and
+  `aria-required`; only what is really refused when empty. Left empty: `.is-missing` and the cursor in the first.
 - **Fields:** inputs 34 px on `--panel-2` with a `--frame` edge; inline labels (`<label>Network
   <select>`) in `.toolbar`, `.controls` and `.panel-body.row` style themselves; `.w-80/100/120/160/200`,
   `label.grow` for widths. **No inline `style="…"`** — `index.html` has none; keep it that way.
@@ -179,6 +184,13 @@ All `localStorage` goes through `UI.store` (`ucando.` prefix, every access in tr
 - **Clearing clears the server too.** TX replay's Source → *Clear* and Playlist → *Clear* call
   `/api/replay/unload` (`TxEngine.unload()`): clearing only the page left the plan loaded and
   *Play* transmitted a log the screen no longer showed.
+- **A window that waits says why nothing came, and follows what changes.** *Use your phone* names the way that
+  works after 15 s without a phone, and its code changes by itself when the PC joins another network. The user
+  could not tell from the first version what it was for: the title and the words beside a code or an address
+  say what it does and where it comes from.
+- **Never assume a shared Wi-Fi** (the user, 16-12-2026): at a car the laptop is on the phone's hotspot.
+- **A refusal comes before the start.** A transmitter on a listen-only bus is refused in words by
+  `server._cannot_send()`; started, it only looks like a bus that is down.
 - **Text on screen can be copied** (the user, 24-11-2026: "I can select and copy the text from
   screen"): a toast takes the pointer while shown and **hovering holds it** (a saved path is worth
   copying — it used to vanish after 4.5 s, unclickable); a TX step's summary is `user-select: text`
@@ -201,6 +213,11 @@ All `localStorage` goes through `UI.store` (`ucando.` prefix, every access in tr
 - Honour `prefers-reduced-motion` (the global rule already stills animations).
 - **A `let` read by `openView()` must be declared above it** — `openView` can run during the
   script's first pass, and a `let` below it is in its temporal dead zone (`usage` lives at the top).
+- **Load the lists before drawing the first part.** A reload with a Capture studio session open drew its form
+  before `S.opt` had arrived, and the tab stayed empty. It shows only when the server is slow: delay the request
+  in `tools/shoot.py` to see it.
+- **A disabled button needs a reason that is true.** *TX replay* in Review was off until a test was done, though a
+  plain recording is enough.
 - **A summary must not outlive its state**: after Clear the plan is `empty`, and a Send header
   still saying "Ready" promised a Play that would send nothing.
 - **Testing dialogs:** drive them with real pointer clicks (`tools/shoot.py` `click`). A
@@ -248,6 +265,8 @@ All `localStorage` goes through `UI.store` (`ucando.` prefix, every access in tr
 - [ ] `VIEW_READY` honest; dashboard and `goView` targets never `soon`
 - [ ] `contracts.py` and `app.js` changed together, if either changed
 - [ ] Empty / stale / error states say *why*, in one line
+- [ ] Required fields `.is-must`, and only those; a list that is not everything is a `UI.combo`
+- [ ] Reloaded in the middle of it, and with a slow server: the view still fills
 - [ ] `python -m pytest -q tests/test_ui.py` green — it holds most of the boxes above
 - [ ] **Looked at it, driven**: `tools/ui_smoke.py --views all` clean (every view, dark and
       light, rail expanded / collapsed / hover, 900 px wide — zero page JS errors), plus the

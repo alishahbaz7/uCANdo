@@ -3,7 +3,64 @@
 Each release's section is what a running copy shows when it offers that version (the update
 offer's notes), so write it for the person using uCANdo. Older history: README → Release history.
 
-## [1.7.0] — not released yet
+## [1.8.0] — 2026-12-16
+
+### New
+- **Capture studio.** Collect a vehicle's logs with a guide. Say what the vehicle is, and uCANdo
+  lists the tests it needs: the same ones for every car, and those only a petrol, diesel, CNG,
+  petrol + CNG, hybrid or electric one has. Each test says what to do and when, counts the cycles,
+  and speaks the words if you like. *Start*, *Finish here*, *Cancel*, *Skip* with a reason, and do
+  any test again: the first try is kept.
+- **Every test is checked at once.** uCANdo looks for the bit that did what it asked you to do, and
+  says "Seen 5 of 5", "Seen 4 times, asked 5" or that nothing on this bus followed. You know before
+  you leave the car.
+- **The whole session is recorded**, not only the tests, in PCAN-View trace files, and each test has
+  a file of its own. A pulled adapter is noticed and opened again by itself; after a crash the
+  session opens where it stopped.
+- **Listen-only.** On a PCAN or Microchip adapter the car's bus is only watched: nothing is sent,
+  nothing is confirmed. A neoVI cannot do this, and the page says so.
+- **A bus check in words**: healthy, wrong bitrate, only a scan tool, behind a gateway, nobody
+  confirms. *Find* beside the bitrate tries the usual ones without
+  disturbing the bus.
+- **Photos and readings.** VIN plate, all four sides, cluster, infotainment, where the cable is
+  connected and more, each with its time. Numbers typed from the cluster are looked for on the bus:
+  two different odometer readings prove the odometer signal.
+- **Your phone as camera and second screen.** *Use phone* shows a code to scan: photos go straight
+  into the session, and *Start*, *Done* and *Skip* work from the tailgate. The page comes from your
+  own PC, not from the internet: connect the PC to the phone's hotspot, or have both on one Wi-Fi.
+- **Mimic the car later.** Any session, finished or open, goes to *TX replay* in two clicks: the whole
+  recording, or the tests only, ready to play on the bench.
+- **Any make.** Choose it from the list or add your own; it is in the list the next time. Fields that
+  must be filled in have an asterisk.
+- **A folder of all sessions**, by make and model, in the place you choose. *Share* makes one zip,
+  without VIN, number plate, people and place unless you want them in it; *Upload session* takes one
+  in. Compare two cars of a model test by test.
+- **What was found**: a signal list with how sure it is, as a DBC, an Excel report and a page to
+  print, and straight into the Signal viewer, TX replay, Cloud check or the OEM database.
+- **Questions to the car**, only when you allow them: VIN, live values and trouble codes by OBD, and
+  the bus signals that move with the answers.
+- **Practice car.** Connect the virtual adapter in Capture studio to learn it without a vehicle.
+
+### Also new since 1.6
+- **Cloud check.** Upload the platform's raw log and see what the device really reported: values,
+  missing, repeated or late packets, and every frame compared with the bus byte for byte.
+- **Signal viewer: Tiles and Bytes**, as in TX replay, live and at any point of an uploaded log.
+- **Converter:** check a Signature JSON, compare and merge two definitions, and repair a JSON that
+  does not open.
+
+### Changed
+- Error frames on a bus are counted and no longer listed as a CAN ID in the CAN logger.
+- TX replay, the scheduler and the bus simulation say so when the bus is open to listen only,
+  instead of waiting for it. A loaded scenario keeps its gaps and bitrate when you edit it.
+- **JSON offsets have no sign, and are subtracted**, as the cloud does it: a DBC offset of -40 is
+  written as 40, and a JSON read here shows the same value as the cloud.
+
+### Fixed
+- Signals with text values (Open / Closed, Ready) showed "—" in the Signal viewer, as if the car
+  did not send them.
+- The time since connecting was wrong with a PCAN.
+
+## [1.7.0] — never released by itself, part of 1.8.0
 
 ### New
 - **Cloud check.** Upload the platform's raw log (CSV) and see what the device really reported:

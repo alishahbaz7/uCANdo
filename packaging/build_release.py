@@ -172,6 +172,7 @@ def main() -> int:
         return 1
     # the bundle must carry what the app reads at runtime — find out here, not on a teammate's PC
     for rel in ("_internal/web/index.html", "_internal/web/app.js", "_internal/web/shell.js",
+                "_internal/web/studio.js", "_internal/web/phone.html", "_internal/ucando/capture/data/catalogue.json",
                 "_internal/oem_packs", "_internal/ucando/protocols"):
         if not (PROGRAM_DIR / rel).exists():
             print(f"ERROR: the bundle is missing {rel} - check datas in packaging/uCANdo.spec", file=sys.stderr)

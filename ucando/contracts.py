@@ -53,6 +53,7 @@ class LoggerSnapshot(TypedDict):
     recording: bool
     record_path: Optional[str]
     record_frames: int
+    error_frames: int
     ids: list[IdStat]
     recent: list[FrameDict]
 
@@ -113,6 +114,7 @@ class LiveWsPayload(LoggerSnapshot, total=False):
     connected: bool
     replay: ReplayStatus
     bus_health: Optional[dict]   # the controller's error state (PCAN): {state, code} — or None
+    studio: Optional[dict]       # Capture studio while it records: {title, lost, test} — or None
 
 
 # The keys the UI depends on existing in every /ws/live payload (even when not

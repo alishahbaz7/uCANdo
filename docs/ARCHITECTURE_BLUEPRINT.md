@@ -87,6 +87,13 @@ converters; every pair "just works".
 - **Packaging**: PyInstaller **onedir** (not onefile — onefile wipes the writable temp dir);
   frozen-aware paths; localhost-only, offline. **Why:** hand a teammate a zip, they run it.
 
+- **A phone as a second screen is a second server, not an open app.** The app stays on 127.0.0.1;
+  a tiny one listens on the network only while it is switched on, under a one-time address, and
+  can do only what the phone needs (uCANdo `capture/phone.py`). **Why:** nobody on the network
+  reaches the app. The phone's own hotspot is the usual network, so the address follows the PC's.
+- **Build a release from a clean checkout of its commit.** A bundle that takes a whole folder
+  takes the uncommitted files in it too, and publishes them.
+
 ## 9. File & folder structure
 ```
 <pkg>/                  the app package

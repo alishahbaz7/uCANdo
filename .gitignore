@@ -27,3 +27,5 @@ dist/
 .pytest_cache/
 # Local-only notes (customer bench findings, session handoff) - never pushed: the repo is public
 docs/private/
+# Capture studio's sessions: number plates, VINs, photos and recordings of real cars. Never in the repo.
+data/sessions/

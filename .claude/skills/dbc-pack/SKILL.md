@@ -94,7 +94,12 @@ Ordered by the confidence they can earn:
    they say what the bus does **not** carry.
 2. **Known-value matching (A).** Scan every (id, offset, length, endianness,
    scale) for a field reading a photographed dash value. Mind §4.
-3. **Event isolation (B).** Capture one actuation per file with the folder name
+3. **Event isolation (B).** **Capture studio does this** (`ucando/capture/`): it
+   says *press* and knows when, cuts a file per test, and checks at once which bit
+   followed. Its grades are this table's: one test alone **B**, something off **C**,
+   **A** only from two *different* cluster readings or the car's own OBD answer
+   (r ≥ 0.97, no rival at the same place). Start a pack from its findings DBC, and
+   still write §8's record. By hand: one actuation per file with the folder name
    recording it. A bit that moves in exactly one capture and nowhere else is
    identified *by construction* — the label is the independent variable, so this
    beats correlation.
@@ -111,8 +116,11 @@ Ordered by the confidence they can earn:
 **Record negative results.** "No gear signal — the car is a manual", "no wipers
 on this bus", "no battery voltage" each save the next person a day.
 
-### Two traps
+### Three traps
 
+- **A clock follows any schedule.** An even rhythm (10 s on, 10 s off) is matched by
+  every counter and blinking bit. Hold for uneven times, start with a stretch of
+  rest, and demand that the bit stays still in the other tests.
 - **Checksum false positives.** On an all-zero payload every byte equals the
   sum of the others. Exclude frames with fewer than ~5 distinct payloads before
   testing `sum8`/`xor8`/CRC-8, or you will "find" a checksum on every dead frame.

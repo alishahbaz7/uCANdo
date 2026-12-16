@@ -64,6 +64,8 @@ from . import fieldnames, logstore, sigcheck
 from .cloudcheck import CloudCheck
 from .cloudcheck.check import Reference
 from .cloudcheck.excel import workbook as _cloud_workbook
+from .capture.api import router as _studio_router
+from .capture.studio import Studio
 from . import usage as usage_mod
 from . import channel
 
@@ -126,6 +128,10 @@ def _update_interrupts() -> list[str]:
     except Exception:
         pass
     try:
+        out += studio.interrupts()
+    except Exception:
+        pass
+    try:
         if restbus.status().get("running"):
             out.append("The restbus simulation stops")
     except Exception:
@@ -150,6 +156,10 @@ async def _lifespan(_app):
     except Exception:
         log.exception("updates did not start")
     yield
+    try:
+        studio.close()                   # a session left open: its recording is finished and its report written
+    except Exception:
+        log.exception("the capture session did not close cleanly")
     try:
         usage.stop()
     except Exception:
@@ -273,6 +283,8 @@ class ConnectReq(BaseModel):
     bitrate: int = 500_000
     fd: bool = False
     simulate: bool = True
+    #: Watch only: no acknowledge, nothing sent (Capture studio's default on a car).
+    listen_only: bool = False
     #: Loop our own TX back into the receive path, so the logger witnesses what
     #: actually reached the wire (TX-vs-cloud verification).
     echo_tx: bool = False
@@ -584,7 +596,7 @@ def connect(req: ConnectReq):
     usage_mod.count("connects" + "".join(w.capitalize() for w in str(req.hw).split("_")))  # adapter type only
     try:
         conn = bus.connect(req.hw, req.channel, req.bitrate, req.fd, req.simulate,
-                           req.echo_tx)
+                           req.echo_tx, req.listen_only)
         log.info("connected: hw=%s channel=%s bitrate=%s sim=%s echo_tx=%s",
                  req.hw, req.channel, req.bitrate, req.simulate, req.echo_tx)
         return {"ok": True, "connection": conn}
@@ -843,8 +855,10 @@ def tx_save(req: TxScenarioReq):
 @app.post("/api/tx/load")
 def tx_load(req: TxScenarioReq):
     try:
-        meta = replayer.set_plan(txproject.load_saved(storage, req.name), req.name)
-        return {"ok": True, "meta": meta, "warnings": _replay_warnings(meta)}
+        items = txproject.load_saved(storage, req.name)
+        meta = replayer.set_plan(items, req.name)
+        # The items as saved, so editing a loaded scenario keeps its gaps, trims, names and bitrate.
+        return {"ok": True, "meta": meta, "warnings": _replay_warnings(meta), "items": [i.to_dict() for i in items]}
     except Exception as exc:
         return _err(str(exc))
 
@@ -1161,10 +1175,23 @@ def tx_verify_report():
     return {"ok": True, "report": _tx_report}
 
 
+def _cannot_send(replaying: bool = False) -> str:
+    """Why nothing may go out on this bus now, or "". Said before a transmitter starts: a thread that
+    meets the refusal frame by frame only looks like a bus that is down, and waits for it for ever."""
+    if bus.conn and bus.conn.get("listen_only"):
+        return "This bus is open to listen only. Connect it again from the top of the page to send"
+    if replaying and 1 in studio.recs:
+        # A car's own frames sent back into that car would be its brakes and doors said twice.
+        return "Capture studio is recording this bus. Stop the recording, then replay on the bench"
+    return ""
+
+
 @app.post("/api/replay/play")
 def replay_play(req: PlayReq):
     if not bus.connected:
         return _err("Connect a bus before replaying")
+    if why := _cannot_send(replaying=True):
+        return _err(why)
     usage_mod.count("replaysStarted")
     try:
         replayer.play(bus.send, req.speed, req.loop, req.filter_ids, req.repeat)
@@ -1180,6 +1207,8 @@ def replay_pause():
 
 @app.post("/api/replay/resume")
 def replay_resume():
+    if why := _cannot_send(replaying=True):
+        return _err(why)
     replayer.resume(); return {"ok": True}
 
 
@@ -1205,6 +1234,8 @@ def replay_speed(req: PlayReq):
 def replay_step():
     if not bus.connected:
         return _err("Connect a bus first")
+    if why := _cannot_send(replaying=True):
+        return _err(why)
     try:
         return {"ok": True, **replayer.step(bus.send)}
     except Exception as exc:
@@ -1862,6 +1893,8 @@ def tx_remove(uid: int):
 def tx_start():
     if not bus.connected:
         return _err("Connect a bus first")
+    if why := _cannot_send():
+        return _err(why)
     scheduler.start(bus.send); return {"ok": True}
 
 
@@ -1983,6 +2016,8 @@ def restbus_load_profile(req: RestbusProfileReq):
 def restbus_start():
     if not bus.connected:
         return _err("Connect a bus first")
+    if why := _cannot_send(replaying=True):
+        return _err(why)
     return {"ok": True, **restbus.start()}
 
 
@@ -2571,6 +2606,7 @@ async def ws_live(ws: WebSocket):
             payload["connected"] = bus.connected
             payload["replay"] = replayer.status()
             payload["bus_health"] = bus.health()      # PCAN's error state: what its red LED means
+            payload["studio"] = studio.badge()        # Capture studio records in the background of every view
             await ws.send_json(payload)
             await asyncio.sleep(0.2)
     except (WebSocketDisconnect, Exception):
@@ -2580,10 +2616,28 @@ async def ws_live(ws: WebSocket):
 # ----- static UI (mounted last) --------------------------------------------
 # Serve index.html through a route so the single app __version__ is injected into
 # the asset URLs (?v=) — one version number drives both the UI chip and cache-busting.
+# --------------------------------------------------------------------------- #
+# Capture studio: guided log collection (ucando/capture)
+# --------------------------------------------------------------------------- #
+studio = Studio(bus=bus, config=config, storage=storage, oem=oem, data_dir=DATA_DIR, count=usage_mod.count)
+
+
+def _studio_to_cloud(name: str, paths: list[str]) -> None:
+    """A session's files as one Cloud check reference: together they are what was on the bus."""
+    ref = Reference(name)
+    for p in paths:
+        store = logstore.load(p)
+        for i in range(len(store)):
+            ref.add(int(store.ids[i]), store.payload(i))
+    cloud_check.add_reference(ref)
+
+
+app.include_router(_studio_router(studio, web_dir=WEB_DIR, to_cloud=_studio_to_cloud, to_viewer=viewer.load_dbc_string))
+
 _INDEX_PATH = os.path.join(WEB_DIR, "index.html")
 #: Every file index.html loads with ``?v=__VER__``. ``test_ui`` fails when a
 #: web/*.js or web/*.css exists that this tuple does not name.
-_ASSETS = ("shell.js", "app.js", "style.css")
+_ASSETS = ("shell.js", "app.js", "studio.js", "style.css")
 
 # Windows' MIME table often lacks .woff2; served as text/plain or
 # application/octet-stream the bundled Inter is refused and the page falls back

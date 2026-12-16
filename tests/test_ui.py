@@ -26,7 +26,8 @@ HTML = (WEB / "index.html").read_text(encoding="utf-8")
 SHELL = (WEB / "shell.js").read_text(encoding="utf-8")
 APP = (WEB / "app.js").read_text(encoding="utf-8")
 CSS = (WEB / "style.css").read_text(encoding="utf-8")
-SCRIPTS = {"shell.js": SHELL, "app.js": APP}
+STUDIO = (WEB / "studio.js").read_text(encoding="utf-8")
+SCRIPTS = {"shell.js": SHELL, "app.js": APP, "studio.js": STUDIO}
 
 # Glyphs that once stood in for icons on buttons and labels.
 GLYPHS = "▲▼▸▾⤓⤒✕●■▶↻⟳⇄⇪▤◉↗🔁ⓘ✈⟲✓✗⚠🗑⚙🔍✎◀"
@@ -89,6 +90,10 @@ def test_every_icon_used_exists():
         used |= set(re.findall(r'\bUI\.(?:ico|icon)\("([a-z-]+)"', js))
         used |= set(re.findall(r'\bUI\.setLabel\([^,()]*(?:\([^()]*\))?,\s*"([a-z-]+)"', js))
         used |= set(re.findall(r'\bsetLabel\([^,()]*(?:\([^()]*\))?,\s*"([a-z-]+)"', js))
+    # studio.js: its own small builders, each with the icon's name as a word
+    js = _code(STUDIO)
+    used |= set(re.findall(r'\bico\("([a-z-]+)"', js)) | set(re.findall(r'\bicon: "([a-z-]+)"', js))
+    used |= set(re.findall(r'\b(?:btn|iconBtn|notice)\("[a-z-]+", "([a-z-]+)"', js))
     used |= {it["icon"] for g in NAV for it in g["items"]}
     missing = sorted(used - icons)
     assert not missing, f"icons used but not in shell.js: {missing}"
@@ -111,7 +116,7 @@ def test_no_script_draws_its_own_icons():
 
 # ---- type and copy ---------------------------------------------------------------------------------
 def test_sentence_case_nothing_forced_to_capitals():
-    for name, text in (("style.css", CSS), ("index.html", HTML), ("app.js", APP), ("shell.js", SHELL)):
+    for name, text in (("style.css", CSS), ("index.html", HTML), ("app.js", APP), ("shell.js", SHELL), ("studio.js", STUDIO)):
         assert "uppercase" not in text, f"{name}: text forced to capitals"
 
 
