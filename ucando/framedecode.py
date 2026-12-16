@@ -17,13 +17,14 @@ import math
 
 
 def _fmt_physical(val: float, scale) -> str:
-    """Format a physical value using the signal's scale to determine decimal places (max 2)."""
+    """A physical value with the decimals its scale needs: one step of the raw value
+    always shows (a 1 mV cell voltage used to be cut to 3.32, hiding the change)."""
     try:
         s = abs(float(scale)) if scale else 1.0
         if s == 0 or s >= 1:
             decimals = 0
         else:
-            decimals = min(2, -int(math.floor(math.log10(s))))
+            decimals = min(6, -int(math.floor(math.log10(s))))
     except (ValueError, TypeError, OverflowError):
         decimals = 2
     return f"{float(val):.{decimals}f}"

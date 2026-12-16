@@ -12,7 +12,8 @@
 >   `cantools_start = (startingBit // 8) * 8 + (7 - startingBit % 8)` (self-inverse).
 > - **Little-endian (`reverse == 1`)** — `startingBit` is LSB-first sequential,
 >   value read LSB-first (Intel). *(No real samples yet; standard assumption.)*
-> - `signed == 1` → two's complement; physical = `raw * multiplier + offset`.
+> - `signed == 1` → two's complement; physical = `raw * multiplier - offset`
+>   (the JSON offset has no sign and is **subtracted** — §1d).
 >
 > **Proof** — Ziptron `0x244`, frame `52 51 00 47 C0 00 BA 56`, via cantools on the
 > real DBC: `DTeInfo = 287` (start 24, size 10) and `HVBattSoCPercen = 93`
@@ -46,8 +47,8 @@ DBC decode is the reference implementation and works correctly. JSON is a
       "startingBit": 8,                       // 0..63, left-to-right (bit 0 = byte0 MSB)
       "size":        1,                       // signal length in bits
       "evData":      0,                       // EV-data flag (informational)
-      "multiplier":  1,                       // physical = raw * multiplier + offset
-      "offset":      0,
+      "multiplier":  1,                       // physical = raw * multiplier - offset
+      "offset":      0,                       // written without a sign, subtracted (§1d)
       "signed":      0                        // 0 = unsigned, 1 = signed (two's complement)
     }
     // ... more signals in the same message
@@ -124,6 +125,32 @@ Two more things the JSON needs that a DBC cannot express:
   Falls back to the compact hex id when there is no real message name — a JSON
   source auto-names messages `MSG_<id>`, which would qualify nothing.
 
+### §1d — offset and field names (the platform's rules, 2026-12-15)
+
+Three rules, stated by the platform's owner. They apply to every JSON uCANdo writes.
+
+1. **The offset has no sign, and the cloud subtracts it.** A DBC offset of `-40` is
+   JSON `40`; physical = `raw * multiplier - 40`. A file that carries `-40` anyway is
+   read as the same 40 (`jsondecode.physical_offset` = `-abs(x)`) and written back as
+   `40`. An **added** DBC offset (a clock year, `+2010`) has no JSON form: it is
+   written without its sign and a warning names the signal.
+2. **The platform's header names win.** The cloud titles a value by its `fieldName`
+   through a header list (`{"canSpeed": {"title": "CAN Speed", "unit": "km/h"}}`). Where
+   the list has the signal, its key is used **letter for letter** — the list itself holds
+   names that start with a capital, and correcting one would miss the header.
+3. **Otherwise** the name starts with a small letter and has no spaces.
+
+`ucando/fieldnames.py` holds 2 and 3. The list is uploaded once (Converter → *Field
+names*) and kept in `data/field_names.json`; it is the platform's, so it is git-ignored
+and never shipped. A header is found by name, by name in another case, by its title, or
+by a known other word for the title (`soc` → "State Of Charge"); a header whose unit
+contradicts the signal's is not used, and a numbered family (`Cell1…Cell36`) takes
+headers together or not at all. Every rename is reported.
+
+`ucando/sigcheck.py` is the other direction: it checks a JSON as it is on disk
+(syntax with its line, keys and types, a key written twice, overlaps, the three rules)
+and compares two definitions in any format, pairing signals by where they sit first.
+
   Note the signal name stays **first** (`PackVoltage_HvPower`, not
   `HvPower_PackVoltage`) so a signal family still sorts together.
 
@@ -159,12 +186,12 @@ message definition hit the identical bug.
 | key (dec/hex) | `frame_id`                | base auto-detected per file — see §1a |
 | (none)        | message name              | **absent** → auto-name `MSG_<id in the file's base>` |
 | (none)        | DLC                       | **absent** → `max(8, ceil(max_end/8))`; short payloads right-pad, see §1b |
-| `fieldName`   | signal name               | used verbatim |
+| `fieldName`   | signal name               | read verbatim; **written** by the naming rules — §1d |
 | `reverse`     | `byte_order`              | `0`→`big_endian`, `1`→`little_endian` |
 | `startingBit` | `start` (start bit)       | needs convention conversion — see §2 |
 | `size`        | `length`                  | direct |
 | `multiplier`  | conversion `scale`        | direct |
-| `offset`      | conversion `offset`       | direct |
+| `offset`      | conversion `offset`       | **opposite sign**: JSON `40` = DBC `-40` — see §1d |
 | `signed`      | `is_signed`               | `bool(signed)` |
 | (none)        | `unit`                    | **absent** → `""` |
 | (none)        | `minimum` / `maximum`     | **absent** → `None` (no OOR badge) |
@@ -194,7 +221,7 @@ Two sample frames from the vehicle settle the convention:
   `0` → **big-endian** (lowest-address byte is most significant),
   `1` → **little-endian** (lowest-address byte is least significant).
 - `signed=1` → two's complement over `size` bits.
-- physical = `raw * multiplier + offset`.
+- physical = `raw * multiplier - offset` (corrected 2026-12-15, §1d).
 
 This is the OPPOSITE within-byte direction from the earlier "left-to-right
 MSB-first" guess — validated wrong by frame 900, where the set bit is byte 1's

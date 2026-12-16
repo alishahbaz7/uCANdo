@@ -1,12 +1,16 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+// The page reloads before the program restarts, so a new button can meet a server that does
+// not know it yet. Say that, not "Not Found".
+const apiOld = (d) => (d && d.ok === undefined && (d.detail === "Not Found" || d.detail === "Method Not Allowed")
+  ? { ok: false, error: "This uCANdo started before this was added. Restart it to use it." } : d);
 const api = (path, opts) =>
-  fetch(path, { headers: { "Content-Type": "application/json" }, ...opts }).then((r) => r.json());
+  fetch(path, { headers: { "Content-Type": "application/json" }, ...opts }).then((r) => r.json()).then(apiOld);
 const apiUpload = (path, file) => {
   const fd = new FormData();
   fd.append("file", file);
-  return fetch(path, { method: "POST", body: fd }).then((r) => r.json());
+  return fetch(path, { method: "POST", body: fd }).then((r) => r.json()).then(apiOld);
 };
 const POST = (p, body) => api(p, { method: "POST", body: body ? JSON.stringify(body) : undefined });
 
@@ -54,7 +58,9 @@ const NAV = [
     { id: "framedec", label: "Frame decoder", icon: "grid",
       desc: "Decode raw CAN frames against a DBC or Signature JSON: byte, bit and signal views." },
     { id: "convert", label: "Converter", icon: "swap",
-      desc: "Convert a signal database between DBC, Signature JSON and CSV, in any direction." },
+      desc: "Open a DBC, Signature JSON or CSV: check it, compare it with another, and convert it in any direction." },
+    { id: "cloud", label: "Cloud check", icon: "cloud",
+      desc: "Upload a device's cloud log: read its packets and signals, check them, and compare the CAN bytes with what was on the bus." },
     { id: "dbc", label: "DBC builder", icon: "layers",
       desc: "Edit messages and signals, then round-trip to a .dbc file." },
     { id: "oem", label: "OEM database", icon: "database",
@@ -152,6 +158,7 @@ function openView(view) {
   if (view === "oem") renderOem();
   if (view === "automation") renderAutomation();
   if (view === "scheduler") pollTx();
+  if (view === "cloud") ccRefresh();
   // A DBC can arrive from elsewhere (OEM database → Apply, Identify and apply,
   // the DBC builder): the list must reflect it the moment the view opens.
   if (view === "signals") refreshSigList();
@@ -543,6 +550,7 @@ const VIEW_READY = {
 
   framedec: { kind: "input", pill: "DBC", why: "Decodes against a DBC or Signature JSON — upload one, then paste frames." },
   convert: { kind: "input", pill: "File", why: "Converts an uploaded DBC, Signature JSON, CSV or CanPlus XML." },
+  cloud: { kind: "input", pill: "File", why: "Reads an uploaded cloud log: the platform's raw log export." },
   signals: { kind: "input", pill: "DBC", why: "Needs a DBC — upload one, or apply an OEM profile." },
 };
 const LIVE_ONLY_VIEWS = Object.fromEntries(          // bus-gated views only
@@ -596,7 +604,7 @@ function startPolling(view) {
   else if (view === "decoder") pollTimer = setInterval(pollDecode, 500);
   // The TX view's playback state rides the WebSocket, but the "on the wire"
   // preview is its own REST read, so it needs a poll of its own.
-  else if (view === "replay") pollTimer = setInterval(pollTxVerify, 500);
+  else if (view === "replay") pollTimer = setInterval(txWire.poll, 500);
 }
 // A transient message, as a toast (the pre-1.6 footer status bar). Wording that
 // reports a failure gets the red tone, so the 70-odd callers need no change.
@@ -1338,43 +1346,19 @@ function renderReplay(s) {
 // ----------------------------------------------------------------- TX Monitor
 // What we transmitted (post-patch, as handed to the adapter) -> what it should
 // mean -> whether the cloud got the same bytes.
-let tvSelId = null, tvSelSig = 0, tvDecoded = null, tvRecording = false;
-let tvDefIds = new Set();                   // IDs the loaded definition can decode
-
-// ---- Transmit signal: Tiles / Bytes -------------------------------------------
-// Two views of what left the machine. Tiles: every signal the loaded definition
-// describes, the way the device's cloud panel shows it — the picture to hold up
-// beside the cloud. Bytes: every transmitted ID's raw payload, plus one ID's bit
-// layout. A tile opens its ID in Bytes, so choosing tiles loses nothing.
+// ---- Tiles / Bytes: one view of live frames, in two places -----------------------
+// TX replay's *Transmit signal* (what left the machine) and the Signal viewer (what is on
+// the bus, or at the playhead of a log). Tiles: every signal the loaded definition
+// describes, the way the device's cloud panel shows it. Bytes: every ID's raw payload, plus
+// one ID's bit layout. A tile opens its ID in Bytes, so choosing tiles loses nothing.
 // Changes light up in both (a tile's value, a byte) and fade over TV_FLASH_MS.
+//
+// `o`: p - the prefix of the page's element ids and of what is remembered; path/args - the
+// feed (GET path, path/signals, path/decode); say - the page's words; key(m, s) - a tile's
+// name; status(live), upload(), onPins(pins); mode()/setMode(id) where the page owns the choice.
 const TV_FLASH_MS = 1500;
-let tvMode = UI.store.get("tv.mode", null);       // "tiles" | "bytes"; null: tiles once a definition is loaded
-let tvShow = UI.store.get("tv.show", null);       // "all" | "pinned"; null: pinned when there are pins
-let tvIdFilter = UI.store.get("tv.idfilter", "all");  // "all" | "def"
-let tvSearch = "";
-let tvDefinition = null;                          // the loaded definition's name
-let tvSelSigName = null;                          // a tile opened in Bytes selects its signal by name
-let tvScrollToSel = false;
-let tvLastLive = null, tvLastSigs = null;
-let tvTilesShape = "", tvIdsShape = "";           // the structure last drawn: same shape → update in place
-const tvBytesSeen = new Map();                    // id → { data, at: [when each byte last changed] }
-const tvSigSeen = new Map();                      // tile key → { v, at }
-
-const tvDefKind = () => (/JSON/.test(tvDefinition || "") ? "JSON" : "DBC");
-const tvPinsKey = () => "tv.pins:" + (tvDefinition || "");
-function tvPins() { try { return JSON.parse(UI.store.get(tvPinsKey(), "[]")) || []; } catch (e) { return []; } }
-function tvSetPins(p) { UI.store.set(tvPinsKey(), p.length ? JSON.stringify(p) : null); }
-const tvCurrentMode = () => tvMode || (tvDefinition ? "tiles" : "bytes");
 const tvFmtPeriod = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`);
 const tvFmtAge = (s) => (s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`);
-// Stopped by its *own* rhythm: 3 s of silence is nothing for a 10 s message and an
-// outage for a 10 ms one. Paused playback and S8-style silence go grey honestly —
-// it is what the device sees too.
-function tvIsStale(m) {
-  const p = m.period_ms ? m.period_ms / 1000 : null;
-  return m.age_s > Math.max(p ? 3 * p : 3, 1);
-}
-
 // A segmented control redrawn only when its options or choice change — redrawing
 // it on every poll would eat clicks and focus.
 function tvSeg(host, opts, cur, pick) {
@@ -1383,374 +1367,443 @@ function tvSeg(host, opts, cur, pick) {
   host.dataset.sig = sig;
   segButtons(host, opts, cur, pick);
 }
-function tvApplyMode() {
-  const m = tvCurrentMode();
-  $("tvTilesPane").classList.toggle("hidden", m !== "tiles");
-  $("tvBytesPane").classList.toggle("hidden", m !== "bytes");
-  tvSeg($("tvMode"), [{ id: "tiles", label: "Tiles" }, { id: "bytes", label: "Bytes" }], m, (id) => {
-    tvMode = id; UI.store.set("tv.mode", id); tvTilesShape = ""; tvIdsShape = "";
-    tvApplyMode(); pollTxVerify();
-  });
-}
+function wireView(o) {
+  const E = (id) => $(o.p + id);
+  const url = (sub, q) => {
+    const all = [q, o.args && o.args()].filter(Boolean).join("&");
+    return o.path + sub + (all ? "?" + all : "");
+  };
+  let tvSelId = null, tvSelSig = 0, tvDecoded = null;
+  let tvDefIds = new Set();                   // IDs the loaded definition can decode
 
-async function pollTxVerify() {
-  const tiles = tvCurrentMode() === "tiles";
-  const [live, sigs] = await Promise.all([api("/api/tx/live"), tiles ? api("/api/tx/live/signals") : null]);
-  if (!live || !live.ok) return;
-  tvLastLive = live;
-  tvRecording = !!live.recording;
-  tvDefIds = new Set(live.def_ids || []);
-  if ((live.definition || null) !== tvDefinition) {     // pins and the default view follow the definition
-    tvDefinition = live.definition || null;
+  let tvMode = UI.store.get(o.p + ".mode", null);   // "tiles" | "bytes"; null: tiles once a definition is loaded
+  let tvShow = UI.store.get(o.p + ".show", null);      // "all" | "pinned"; null: pinned when there are pins
+  let tvIdFilter = UI.store.get(o.p + ".idfilter", "all");  // "all" | "def"
+  let tvSearch = "";
+  let tvDefinition = null;                          // the loaded definition's name
+  let tvSelSigName = null;                          // a tile opened in Bytes selects its signal by name
+  let tvScrollToSel = false;
+  let tvLastLive = null, tvLastSigs = null;
+  let tvTilesShape = "", tvIdsShape = "";           // the structure last drawn: same shape → update in place
+  const tvBytesSeen = new Map();                    // id → { data, at: [when each byte last changed] }
+  const tvSigSeen = new Map();                      // tile key → { v, at }
+
+  const tvDefKind = () => (/JSON/.test(tvDefinition || "") ? "JSON" : "DBC");
+  const tvPinsKey = () => `${o.p}.pins:${tvDefinition || ""}`;
+  function tvPins() { try { return JSON.parse(UI.store.get(tvPinsKey(), "[]")) || []; } catch (e) { return []; } }
+  function tvSetPins(p) { UI.store.set(tvPinsKey(), p.length ? JSON.stringify(p) : null); if (o.onPins) o.onPins(p); }
+  // The page may own the choice (the Signal viewer has Table and Chart beside these two).
+  const tvCurrentMode = () => (o.mode ? o.mode() : tvMode || (tvDefinition ? "tiles" : "bytes"));
+  function tvSetMode(id) {
     tvTilesShape = ""; tvIdsShape = "";
-    tvApplyMode();
+    if (o.setMode) return void o.setMode(id);
+    tvMode = id; UI.store.set(o.p + ".mode", id);
+    tvApplyMode(); poll();
   }
-  $("tvStatus").textContent =
-    `${live.frames.toLocaleString()} frames transmitted · ${live.unique_ids} IDs` +
-    (live.recording ? ` · recording ${live.recorded.toLocaleString()}` : " · not recording");
-  $("btnTvRecord").textContent = live.recording ? "Stop recording" : "Start recording";
-  if (live.definition) $("tvDefName").textContent = live.definition;
-  tvTrackBytes(live.ids);
-  if (tvCurrentMode() === "tiles") {
-    if (sigs) { tvLastSigs = sigs; tvRenderTiles(); }
-    else pollTxVerify();                                // the definition just arrived: fetch its tiles
-  } else tvRenderIds(live);
-}
+  // Stopped by its *own* rhythm: 3 s of silence is nothing for a 10 s message and an
+  // outage for a 10 ms one. Paused playback and S8-style silence go grey honestly —
+  // it is what the device sees too.
+  function tvIsStale(m) {
+    const p = m.period_ms ? m.period_ms / 1000 : null;
+    return m.age_s > Math.max(p ? 3 * p : 3, 1);
+  }
 
-// When each byte of each ID last changed — what the Bytes view lights up.
-function tvTrackBytes(rows) {
-  const now = performance.now();
-  rows.forEach((r) => {
-    const prev = tvBytesSeen.get(r.id);
-    if (!prev || prev.data.length !== r.data.length) {
-      tvBytesSeen.set(r.id, { data: r.data, at: new Array(r.data.length / 2).fill(prev ? now : 0) });
+  function tvApplyMode() {
+    const m = tvCurrentMode();
+    E("TilesPane").classList.toggle("hidden", m !== "tiles");
+    E("BytesPane").classList.toggle("hidden", m !== "bytes");
+    if (!o.mode) tvSeg(E("Mode"), [{ id: "tiles", label: "Tiles" }, { id: "bytes", label: "Bytes" }], m, tvSetMode);
+  }
+
+  async function poll() {
+    const tiles = tvCurrentMode() === "tiles";
+    const [live, sigs] = await Promise.all([api(url("")), tiles ? api(url("/signals")) : null]);
+    if (!live || !live.ok) { if (live && live.error) tvTileEmpty(UI.esc(live.error), "warn"); return; }
+    tvLastLive = live;
+    tvDefIds = new Set(live.def_ids || []);
+    if ((live.definition || null) !== tvDefinition) {     // pins and the default view follow the definition
+      tvDefinition = live.definition || null;
+      tvTilesShape = ""; tvIdsShape = "";
+      tvApplyMode();
+      if (o.onPins) o.onPins(tvPins());
+    }
+    o.status(live);
+    if (live.definition) E("DefName").textContent = live.definition;
+    tvTrackBytes(live.ids);
+    if (tvCurrentMode() === "tiles") {
+      if (sigs) { tvLastSigs = sigs; tvRenderTiles(); }
+      else poll();                                        // the definition just arrived: fetch its tiles
+    } else tvRenderIds(live);
+  }
+
+  // When each byte of each ID last changed — what the Bytes view lights up.
+  function tvTrackBytes(rows) {
+    const now = performance.now();
+    rows.forEach((r) => {
+      const prev = tvBytesSeen.get(r.id);
+      if (!prev || prev.data.length !== r.data.length) {
+        tvBytesSeen.set(r.id, { data: r.data, at: new Array(r.data.length / 2).fill(prev ? now : 0) });
+        return;
+      }
+      if (prev.data === r.data) return;
+      for (let i = 0; i < prev.at.length; i++) {
+        if (prev.data.substr(i * 2, 2) !== r.data.substr(i * 2, 2)) prev.at[i] = now;
+      }
+      prev.data = r.data;
+    });
+  }
+  const tvByteLit = (id, i, now) => {
+    const s = tvBytesSeen.get(id);
+    return !!(s && s.at[i] && now - s.at[i] < TV_FLASH_MS);
+  };
+
+  // ---- Bytes: the transmitted IDs ----
+  function tvRenderIds(live) {
+    const all = live.ids;
+    const tbody = E("IdTable").querySelector("tbody");
+    const known = tvDefIds.size;
+    const nIn = all.filter((r) => tvDefIds.has(r.id)).length;
+    const filter = known ? tvIdFilter : "all";
+    E("IdFilter").classList.toggle("hidden", !known);
+    if (known) {
+      tvSeg(E("IdFilter"), [{ id: "all", label: `All ${all.length}` }, { id: "def", label: `In ${tvDefKind()} ${nIn}` }],
+        filter, (id) => { tvIdFilter = id; UI.store.set(o.p + ".idfilter", id); tvIdsShape = ""; tvRenderIds(tvLastLive); });
+    }
+    E("IdCount").textContent = known ? `${nIn} of ${all.length} in the ${tvDefKind()}` : String(all.length);
+    // Nothing on the wire yet: say what to do instead of showing a blank panel.
+    if (!all.length) {
+      tbody.innerHTML = `<tr><td colspan="4" class="tv-empty">${o.say.none}</td></tr>`;
+      E("Decode").innerHTML = ""; tvIdsShape = "";
       return;
     }
-    if (prev.data === r.data) return;
-    for (let i = 0; i < prev.at.length; i++) {
-      if (prev.data.substr(i * 2, 2) !== r.data.substr(i * 2, 2)) prev.at[i] = now;
+    const rows = filter === "def" ? all.filter((r) => tvDefIds.has(r.id)) : all;
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="4" class="tv-empty">None of the ${all.length} ${o.say.ids} is in ${UI.esc(tvDefinition || "the definition")}.</td></tr>`;
+      tvIdsShape = "";
+      return;
     }
-    prev.data = r.data;
-  });
-}
-const tvByteLit = (id, i, now) => {
-  const s = tvBytesSeen.get(id);
-  return !!(s && s.at[i] && now - s.at[i] < TV_FLASH_MS);
-};
-
-// ---- Bytes: the transmitted IDs ----
-function tvRenderIds(live) {
-  const all = live.ids;
-  const tbody = $("tvIdTable").querySelector("tbody");
-  const known = tvDefIds.size;
-  const nIn = all.filter((r) => tvDefIds.has(r.id)).length;
-  const filter = known ? tvIdFilter : "all";
-  $("tvIdFilter").classList.toggle("hidden", !known);
-  if (known) {
-    tvSeg($("tvIdFilter"), [{ id: "all", label: `All ${all.length}` }, { id: "def", label: `In ${tvDefKind()} ${nIn}` }],
-      filter, (id) => { tvIdFilter = id; UI.store.set("tv.idfilter", id); tvIdsShape = ""; tvRenderIds(tvLastLive); });
-  }
-  $("tvIdCount").textContent = known ? `${nIn} of ${all.length} in the ${tvDefKind()}` : String(all.length);
-  // Nothing on the wire yet: say what to do instead of showing a blank panel.
-  if (!all.length) {
-    tbody.innerHTML = `<tr><td colspan="4" class="tv-empty">Nothing transmitted yet.</td></tr>`;
-    $("tvDecode").innerHTML = ""; tvIdsShape = "";
-    return;
-  }
-  const rows = filter === "def" ? all.filter((r) => tvDefIds.has(r.id)) : all;
-  if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="4" class="tv-empty">None of the ${all.length} transmitted IDs is in ${UI.esc(tvDefinition || "the definition")}.</td></tr>`;
-    tvIdsShape = "";
-    return;
-  }
-  // Prefer a first selection the loaded definition can actually decode.
-  if (tvSelId === null || !rows.some((r) => r.id === tvSelId)) {
-    const decodable = rows.find((r) => tvDefIds.has(r.id));
-    tvSelId = (decodable || rows[0]).id;
-  }
-  const shape = filter + ":" + known + ":" + rows.map((r) => r.id + "/" + r.dlc).join(",");
-  if (shape !== tvIdsShape) {
-    tvIdsShape = shape;
-    tbody.innerHTML = rows.map((r) => {
-      const inDef = tvDefIds.has(r.id);
-      return `<tr data-id="${r.id}" class="row-pick${known && !inDef ? " tv-undef" : ""}">` +
-        `<td>0x${r.id_hex}${known && inDef ? ` <span class="tv-dot" data-tip="In the ${tvDefKind()}: its signals show in Tiles and below."></span>` : ""}</td>` +
-        `<td class="num">${r.dlc}</td><td class="num" data-c></td>` +
-        `<td data-p>${(r.data.match(/../g) || []).map(() => `<span class="tv-b"></span>`).join(" ")}</td></tr>`;
-    }).join("");
-  }
-  // Update in place, so a changed byte fades instead of blinking off on the next redraw.
-  const now = performance.now();
-  const byId = new Map(rows.map((r) => [r.id, r]));
-  tbody.querySelectorAll("tr[data-id]").forEach((tr) => {
-    const r = byId.get(+tr.dataset.id); if (!r) return;
-    tr.classList.toggle("sel", r.id === tvSelId);
-    tr.querySelector("[data-c]").textContent = r.count.toLocaleString();
-    const bytes = r.data.match(/../g) || [];
-    tr.querySelectorAll(".tv-b").forEach((sp, i) => {
-      if (sp.textContent !== bytes[i]) sp.textContent = bytes[i] || "";
-      sp.classList.toggle("chg", tvByteLit(r.id, i, now));
+    // Prefer a first selection the loaded definition can actually decode.
+    if (tvSelId === null || !rows.some((r) => r.id === tvSelId)) {
+      const decodable = rows.find((r) => tvDefIds.has(r.id));
+      tvSelId = (decodable || rows[0]).id;
+    }
+    const shape = filter + ":" + known + ":" + rows.map((r) => r.id + "/" + r.dlc).join(",");
+    if (shape !== tvIdsShape) {
+      tvIdsShape = shape;
+      tbody.innerHTML = rows.map((r) => {
+        const inDef = tvDefIds.has(r.id);
+        return `<tr data-id="${r.id}" class="row-pick${known && !inDef ? " tv-undef" : ""}">` +
+          `<td>0x${r.id_hex}${known && inDef ? ` <span class="tv-dot" data-tip="In the ${tvDefKind()}: its signals show in Tiles and below."></span>` : ""}</td>` +
+          `<td class="num">${r.dlc}</td><td class="num" data-c></td>` +
+          `<td data-p>${(r.data.match(/../g) || []).map(() => `<span class="tv-b"></span>`).join(" ")}</td></tr>`;
+      }).join("");
+    }
+    // Update in place, so a changed byte fades instead of blinking off on the next redraw.
+    const now = performance.now();
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    tbody.querySelectorAll("tr[data-id]").forEach((tr) => {
+      const r = byId.get(+tr.dataset.id); if (!r) return;
+      tr.classList.toggle("sel", r.id === tvSelId);
+      tr.querySelector("[data-c]").textContent = r.count.toLocaleString();
+      const bytes = r.data.match(/../g) || [];
+      tr.querySelectorAll(".tv-b").forEach((sp, i) => {
+        if (sp.textContent !== bytes[i]) sp.textContent = bytes[i] || "";
+        sp.classList.toggle("chg", tvByteLit(r.id, i, now));
+      });
     });
+    if (tvScrollToSel) {
+      tvScrollToSel = false;
+      const tr = tbody.querySelector(`tr[data-id="${tvSelId}"]`);
+      if (tr) tr.scrollIntoView({ block: "center" });
+    }
+    tvLoadDecode();
+  }
+
+  E("IdTable").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-id]"); if (!tr) return;
+    tvSelId = +tr.dataset.id; tvSelSig = 0;
+    if (tvLastLive) tvRenderIds(tvLastLive);
   });
-  if (tvScrollToSel) {
-    tvScrollToSel = false;
-    const tr = tbody.querySelector(`tr[data-id="${tvSelId}"]`);
-    if (tr) tr.scrollIntoView({ block: "center" });
-  }
-  tvLoadDecode();
-}
 
-$("tvIdTable").addEventListener("click", (e) => {
-  const tr = e.target.closest("tr[data-id]"); if (!tr) return;
-  tvSelId = +tr.dataset.id; tvSelSig = 0;
-  if (tvLastLive) tvRenderIds(tvLastLive);
-});
-
-// ---- Tiles: every signal, as the cloud shows it ----
-function tvTileEmpty(text, tone, action) {
-  tvTilesShape = "";
-  $("tvTileCount").textContent = "";
-  $("tvTiles").innerHTML = `<div class="ui-notice ${tone || "muted"} tv-tiles-empty">` +
-    `<span class="ui-ico">${UI.icons[tone === "warn" ? "alert" : "info"]}</span>` +
-    `<span class="ui-notice-t">${text}</span>` +
-    (action ? `<button type="button" class="btn-mini" data-act="${action.act}">${action.label}</button>` : "") + `</div>`;
-}
-
-function tvRenderTiles() {
-  const r = tvLastSigs;
-  if (!r || !r.ok) return;
-  $("tvSearch").parentElement.classList.toggle("hidden", !r.definition || !r.messages.length);
-  if (!r.definition) {
-    return tvTileEmpty("Upload the device's Signature JSON or a DBC to see each transmitted signal as a tile.",
-      "muted", { act: "def", label: "Upload JSON / DBC" });
+  // ---- Tiles: every signal, as the cloud shows it ----
+  function tvTileEmpty(text, tone, action) {
+    tvTilesShape = "";
+    E("TileCount").textContent = "";
+    E("Tiles").innerHTML = `<div class="ui-notice ${tone || "muted"} tv-tiles-empty">` +
+      `<span class="ui-ico">${UI.icons[tone === "warn" ? "alert" : "info"]}</span>` +
+      `<span class="ui-notice-t">${text}</span>` +
+      (action ? `<button type="button" class="btn-mini" data-act="${action.act}">${action.label}</button>` : "") + `</div>`;
   }
-  if (!r.transmitted) return tvTileEmpty("Nothing transmitted yet — tiles appear as frames go out.");
-  if (!r.messages.length) {
-    return tvTileEmpty(`None of the ${r.transmitted} transmitted IDs is in ${UI.esc(r.definition)}.`, "warn");
+
+  function tvRenderTiles() {
+    const r = tvLastSigs;
+    if (!r || !r.ok) return;
+    E("Search").parentElement.classList.toggle("hidden", !r.definition || !r.messages.length);
+    if (!r.definition) {
+      return tvTileEmpty(o.say.needDef, "muted", { act: "def", label: o.say.upload });
+    }
+    if (!r.transmitted) return tvTileEmpty(o.say.none);
+    if (!r.messages.length) {
+      return tvTileEmpty(`None of the ${r.transmitted} ${o.say.ids} is in ${UI.esc(r.definition)}.`, "warn");
+    }
+    const now = performance.now();
+    const tiles = [];
+    r.messages.forEach((m) => (m.signals || []).forEach((s) => tiles.push({ key: o.key(m, s), m, s })));
+    const byKey = new Map(tiles.map((t) => [t.key, t]));
+    tiles.forEach((t) => {                               // when each value last changed
+      const v = t.s.choice != null ? t.s.choice : t.s.physical;
+      const seen = tvSigSeen.get(t.key);
+      if (!seen) tvSigSeen.set(t.key, { v, at: 0 });
+      else if (seen.v !== v) { seen.v = v; seen.at = now; }
+    });
+
+    const pins = tvPins();
+    const show = pins.length ? (tvShow || "pinned") : "all";
+    tvSeg(E("Show"), [{ id: "all", label: `All ${tiles.length}` }]
+      .concat(pins.length ? [{ id: "pinned", label: `Pinned ${pins.length}` }] : []), show,
+      (id) => { tvShow = id; UI.store.set(o.p + ".show", id); tvTilesShape = ""; tvRenderTiles(); });
+    const q = tvSearch.trim().toLowerCase();
+    const match = (t) => !q || t.s.name.toLowerCase().includes(q) ||
+      (t.m.name || "").toLowerCase().includes(q) || ("0x" + t.m.id_hex).toLowerCase().includes(q);
+    const groups = show === "pinned"
+      ? [{ m: null, items: pins.map((k) => byKey.get(k)).filter(Boolean).filter(match) }]
+      : r.messages.map((m) => ({ m, items: tiles.filter((t) => t.m === m && match(t)) })).filter((g) => g.items.length);
+    const shown = groups.reduce((n, g) => n + g.items.length, 0);
+    E("TileCount").textContent = `${shown} of ${tiles.length} signals · ${r.messages.length} messages` +
+      (pins.length ? ` · ${pins.length} pinned` : "");
+    if (!shown) {
+      return tvTileEmpty(q ? `No signal matches “${UI.esc(tvSearch.trim())}”.`
+        : o.say.nonePinned);
+    }
+    const pinSet = new Set(pins);
+    const shape = [show, q, pins.join(","), groups.map((g) => (g.m ? g.m.id : "p") + ":" + g.items.map((t) => t.key).join(",")).join("|")].join("¦");
+    if (shape !== tvTilesShape) {
+      tvTilesShape = shape;
+      // Compact tiles (the user, 25-11-2026: "small moderate tiles this fits in the UI"). Under a
+      // message heading the ID is said once, by the heading; a pinned tile has no heading, so it
+      // carries its own ID chip.
+      const tile = (t) => `<div class="tv-tile${pinSet.has(t.key) ? " is-pinned" : ""}" data-key="${UI.esc(t.key)}" role="button" tabindex="0">` +
+        `<div class="tv-tile-head"><span class="tv-tile-name" title="${UI.esc(t.s.name)}">${UI.esc(t.s.name)}</span>` +
+        (show === "pinned" ? `<span class="tv-tile-id">0x${t.m.id_hex}</span>` : "") +
+        `<button type="button" class="tv-pin" aria-label="${pinSet.has(t.key) ? "Unpin" : "Pin"} ${UI.esc(t.s.name)}"` +
+        ` data-tip="${pinSet.has(t.key) ? "Unpin" : o.say.pin}">${UI.ico("star")}</button></div>` +
+        `<div class="tv-tile-val"></div><div class="tv-tile-foot"></div></div>`;
+      // Message groups flow side by side, so a two-signal message does not leave a row empty.
+      E("Tiles").innerHTML = groups.map((g) => g.m
+        ? `<div class="tv-group"><div class="tv-group-title"><span>${UI.esc(g.m.name || "")}</span>` +
+          `<span class="tv-gid">0x${g.m.id_hex}</span><span class="ui-count" data-grp="${g.m.id}"></span></div>` +
+          `<div class="tv-row">${g.items.map(tile).join("")}</div></div>`
+        : `<div class="tv-row">${g.items.map(tile).join("")}</div>`).join("");
+    }
+    // Paint values and states in place: a change lights up and then fades.
+    const byMsg = new Map(r.messages.map((m) => [String(m.id), m]));
+    E("Tiles").querySelectorAll("[data-grp]").forEach((el) => {
+      const m = byMsg.get(el.dataset.grp); if (!m) return;
+      el.textContent = tvIsStale(m) ? `${o.say.stopped.toLowerCase()} for ${tvFmtAge(m.age_s)}`
+        : m.period_ms ? `every ${tvFmtPeriod(m.period_ms)}` : o.say.once;
+    });
+    E("Tiles").querySelectorAll(".tv-tile").forEach((el) => {
+      const t = byKey.get(el.dataset.key);
+      if (t) tvPaintTile(el, t, now);
+    });
   }
-  const now = performance.now();
-  const tiles = [];
-  r.messages.forEach((m) => (m.signals || []).forEach((s) => tiles.push({ key: `${m.id_hex}:${s.name}`, m, s })));
-  const byKey = new Map(tiles.map((t) => [t.key, t]));
-  tiles.forEach((t) => {                               // when each value last changed
-    const v = t.s.choice != null ? t.s.choice : t.s.physical;
+
+  function tvPaintTile(el, t, now) {
+    const { m, s } = t;
+    const stale = tvIsStale(m);
+    const text = s.choice != null;
+    const val = text ? s.choice : s.physical;
+    const unit = text ? "" : (s.unit || "");
+    if (el.dataset.v !== val + "|" + unit) {
+      el.dataset.v = val + "|" + unit;
+      const v = el.querySelector(".tv-tile-val");
+      v.innerHTML = `${UI.esc(String(val))}<span class="tv-tile-unit">${UI.esc(unit)}</span>`;
+      v.title = text ? String(val) : "";
+    }
     const seen = tvSigSeen.get(t.key);
-    if (!seen) tvSigSeen.set(t.key, { v, at: 0 });
-    else if (seen.v !== v) { seen.v = v; seen.at = now; }
-  });
-
-  const pins = tvPins();
-  const show = pins.length ? (tvShow || "pinned") : "all";
-  tvSeg($("tvShow"), [{ id: "all", label: `All ${tiles.length}` }]
-    .concat(pins.length ? [{ id: "pinned", label: `Pinned ${pins.length}` }] : []), show,
-    (id) => { tvShow = id; UI.store.set("tv.show", id); tvTilesShape = ""; tvRenderTiles(); });
-  const q = tvSearch.trim().toLowerCase();
-  const match = (t) => !q || t.s.name.toLowerCase().includes(q) ||
-    (t.m.name || "").toLowerCase().includes(q) || ("0x" + t.m.id_hex).toLowerCase().includes(q);
-  const groups = show === "pinned"
-    ? [{ m: null, items: pins.map((k) => byKey.get(k)).filter(Boolean).filter(match) }]
-    : r.messages.map((m) => ({ m, items: tiles.filter((t) => t.m === m && match(t)) })).filter((g) => g.items.length);
-  const shown = groups.reduce((n, g) => n + g.items.length, 0);
-  $("tvTileCount").textContent = `${shown} of ${tiles.length} signals · ${r.messages.length} messages` +
-    (pins.length ? ` · ${pins.length} pinned` : "");
-  if (!shown) {
-    return tvTileEmpty(q ? `No signal matches “${UI.esc(tvSearch.trim())}”.`
-      : "None of the pinned signals has been transmitted yet.");
+    el.classList.toggle("is-text", text);
+    el.classList.toggle("stale", stale);
+    el.classList.toggle("is-oor", !!s.out_of_range);
+    el.classList.toggle("is-changed", !stale && !!(seen && seen.at && now - seen.at < TV_FLASH_MS));
+    const tags = [];
+    if (s.patch === "set") tags.push(`<span class="tag warn" data-tip="Patch is holding this value: the log said otherwise. The device gets this one.">Forced</span>`);
+    else if (s.patch) tags.push(`<span class="tag info" data-tip="Patch rewrites this (${s.patch}) so it stays continuous across loops.">Rewritten</span>`);
+    if (s.out_of_range) tags.push(`<span class="tag warn" data-tip="Outside the definition's own range${s.min != null ? ` (${s.min} to ${s.max})` : ""}.">Out of range</span>`);
+    if (stale) tags.push(`<span>${o.say.stopped} for ${tvFmtAge(m.age_s)}</span>`);
+    const foot = tags.join("");
+    const footEl = el.querySelector(".tv-tile-foot");
+    if (footEl.innerHTML !== foot) footEl.innerHTML = foot;
+    el.dataset.tip = `${m.name || ""} · 0x${m.id_hex} · raw ${s.raw}` +
+      (s.min != null && s.max != null ? ` · range ${s.min} to ${s.max}${s.unit ? " " + s.unit : ""}` : "") +
+      (m.period_ms ? ` · every ${tvFmtPeriod(m.period_ms)}` : "") + ". Click to see its bytes.";
   }
-  const pinSet = new Set(pins);
-  const shape = [show, q, pins.join(","), groups.map((g) => (g.m ? g.m.id : "p") + ":" + g.items.map((t) => t.key).join(",")).join("|")].join("¦");
-  if (shape !== tvTilesShape) {
-    tvTilesShape = shape;
-    // Compact tiles (the user, 25-11-2026: "small moderate tiles this fits in the UI"). Under a
-    // message heading the ID is said once, by the heading; a pinned tile has no heading, so it
-    // carries its own ID chip.
-    const tile = (t) => `<div class="tv-tile${pinSet.has(t.key) ? " is-pinned" : ""}" data-key="${UI.esc(t.key)}" role="button" tabindex="0">` +
-      `<div class="tv-tile-head"><span class="tv-tile-name" title="${UI.esc(t.s.name)}">${UI.esc(t.s.name)}</span>` +
-      (show === "pinned" ? `<span class="tv-tile-id">0x${t.m.id_hex}</span>` : "") +
-      `<button type="button" class="tv-pin" aria-label="${pinSet.has(t.key) ? "Unpin" : "Pin"} ${UI.esc(t.s.name)}"` +
-      ` data-tip="${pinSet.has(t.key) ? "Unpin" : "Pin it: pinned signals show first, in the order you pin them — match the device's cloud panel."}">${UI.ico("star")}</button></div>` +
-      `<div class="tv-tile-val"></div><div class="tv-tile-foot"></div></div>`;
-    // Message groups flow side by side, so a two-signal message does not leave a row empty.
-    $("tvTiles").innerHTML = groups.map((g) => g.m
-      ? `<div class="tv-group"><div class="tv-group-title"><span>${UI.esc(g.m.name || "")}</span>` +
-        `<span class="tv-gid">0x${g.m.id_hex}</span><span class="ui-count" data-grp="${g.m.id}"></span></div>` +
-        `<div class="tv-row">${g.items.map(tile).join("")}</div></div>`
-      : `<div class="tv-row">${g.items.map(tile).join("")}</div>`).join("");
+
+  // A tile opens its ID in Bytes with that signal's bits highlighted: nothing is lost.
+  function tvOpenInBytes(key) {
+    const t = tvLastSigs && tvLastSigs.messages
+      .flatMap((m) => (m.signals || []).map((s) => ({ m, s })))
+      .find(({ m, s }) => o.key(m, s) === key);
+    if (!t) return;
+    tvSelId = t.m.id; tvSelSigName = t.s.name; tvScrollToSel = true;
+    tvSetMode("bytes");
   }
-  // Paint values and states in place: a change lights up and then fades.
-  const byMsg = new Map(r.messages.map((m) => [String(m.id), m]));
-  $("tvTiles").querySelectorAll("[data-grp]").forEach((el) => {
-    const m = byMsg.get(el.dataset.grp); if (!m) return;
-    el.textContent = tvIsStale(m) ? `not sent for ${tvFmtAge(m.age_s)}`
-      : m.period_ms ? `every ${tvFmtPeriod(m.period_ms)}` : "sent once";
+  function tvTogglePin(key) {
+    const pins = tvPins();
+    const i = pins.indexOf(key);
+    if (i >= 0) pins.splice(i, 1); else pins.push(key);
+    // Pinning while looking at All stays in All — jumping to a one-tile Pinned view would lose the place.
+    if (tvShow === null) tvShow = "all";
+    tvSetPins(pins);
+    tvTilesShape = "";
+    tvRenderTiles();
+  }
+  E("Tiles").addEventListener("click", (e) => {
+    const act = e.target.closest("[data-act]");
+    if (act && act.dataset.act === "def") return void o.upload();
+    const pin = e.target.closest(".tv-pin");
+    const tile = e.target.closest(".tv-tile");
+    if (!tile) return;
+    if (pin) return void tvTogglePin(tile.dataset.key);
+    if (window.getSelection && String(window.getSelection()).length) return;   // a text selection, not a click
+    tvOpenInBytes(tile.dataset.key);
   });
-  $("tvTiles").querySelectorAll(".tv-tile").forEach((el) => {
-    const t = byKey.get(el.dataset.key);
-    if (t) tvPaintTile(el, t, now);
+  E("Tiles").addEventListener("keydown", (e) => {
+    const tile = e.target.closest(".tv-tile");
+    if (!tile || e.target.closest(".tv-pin") || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    tvOpenInBytes(tile.dataset.key);
   });
+  E("Search").addEventListener("input", () => { tvSearch = E("Search").value; tvTilesShape = ""; tvRenderTiles(); });
+
+  async function tvLoadDecode() {
+    if (tvSelId === null) return;
+    const hex = `0x${tvSelId.toString(16).toUpperCase()}`;
+    E("SelId").textContent = hex;
+    const r = await api(url("/decode", `frame_id=${tvSelId}`));
+    // Every failure here has a different fix, so each says which one it is rather
+    // than leaving an empty panel: no definition loaded, or this ID isn't in it.
+    if (!r || !r.ok || r.error) {
+      const raw = ((tvLastLive && tvLastLive.ids) || []).find((x) => x.id === tvSelId);
+      // No definition: the raw bytes are the whole answer, and the line above says
+      // why there is nothing more. Not in it: say so, and how many it does cover.
+      E("Decode").innerHTML = tvRawOnly(raw) + (tvDefIds.size
+        ? warnLine(`${hex} is not in ${UI.esc(E("DefName").textContent)} — it describes ` +
+                   `${tvDefIds.size} messages. Rows with an amber mark are in it.`)
+        : "");
+      return;
+    }
+    tvDecoded = r;
+    if (tvSelSigName) {                                  // opened from a tile: select that signal
+      const i = (r.signals || []).findIndex((s) => s.name === tvSelSigName);
+      if (i >= 0) tvSelSig = i;
+      tvSelSigName = null;
+    }
+    tvRenderDecode(r);
+  }
+
+  // The raw bytes are always worth showing — they are the thing under test, and
+  // they do not depend on having a definition at all.
+  function tvRawOnly(row) {
+    if (!row) return "";
+    const bytes = row.data.match(/../g) || [];
+    const now = performance.now();
+    return `<div class="sub-h">Raw payload <span class="ui-count">DLC ${row.dlc}</span></div>` +
+      `<table class="byteview"><thead><tr><th>byte</th>` +
+      bytes.map((_, i) => `<th>${i}</th>`).join("") + `</tr></thead><tbody><tr><th>hex</th>` +
+      bytes.map((b, i) => `<td${tvByteLit(row.id, i, now) ? ' class="chg"' : ""}>${b}</td>`).join("") + `</tr></tbody></table>`;
+  }
+
+  // Purpose-built lightweight renderer — the Frame Decoder's grid is bound to its
+  // own selection state, and duplicating 30 lines beats refactoring it from under
+  // a working view.
+  function tvRenderDecode(f) {
+    const COLS = [7, 6, 5, 4, 3, 2, 1, 0];
+    const bytes = f.bytes || [];
+    const sigs = f.signals || [];
+    if (tvSelSig >= sigs.length) tvSelSig = 0;
+
+    const now = performance.now();
+    const byteRow = `<table class="byteview"><thead><tr><th>byte</th>` +
+      bytes.map((_, i) => `<th>${i}</th>`).join("") + `</tr></thead><tbody><tr><th>hex</th>` +
+      bytes.map((b, i) => `<td${tvByteLit(f.id, i, now) ? ' class="chg"' : ""}>${b.toString(16).toUpperCase().padStart(2, "0")}</td>`).join("") +
+      `</tr></tbody></table>`;
+
+    const owner = {}, msb = {}, lsb = {};
+    sigs.forEach((s, i) => {
+      (s.cells || []).forEach((c) => { owner[c[0] + ":" + c[1]] = i; });
+      if (s.msb_cell) msb[s.msb_cell[0] + ":" + s.msb_cell[1]] = i;
+      if (s.lsb_cell) lsb[s.lsb_cell[0] + ":" + s.lsb_cell[1]] = i;
+    });
+    let grid = `<table class="bitgrid"><thead><tr><th></th>` +
+      COLS.map((c) => `<th>${c}</th>`).join("") + `</tr></thead><tbody>`;
+    for (let b = 0; b < bytes.length; b++) {
+      grid += `<tr><th>${b}</th>` + COLS.map((c) => {
+        const key = b + ":" + c, bit = (bytes[b] >> c) & 1, mine = owner[key] === tvSelSig;
+        const cls = !mine ? "" : msb[key] === tvSelSig ? "bit-msb"
+                  : lsb[key] === tvSelSig ? "bit-lsb" : "bit-hi";
+        return `<td class="${cls}">${bit}</td>`;
+      }).join("") + `</tr>`;
+    }
+    grid += `</tbody></table>`;
+
+    const table = `<table class="data-table" id="${o.p}SigTable"><thead><tr>
+        <th>Signal</th><th>Raw</th><th>Value</th><th>Unit</th><th>Bits</th><th>Order</th></tr></thead><tbody>` +
+      sigs.map((s, i) => `<tr data-sig="${i}" class="row-pick ${i === tvSelSig ? "sel" : ""}">
+        <td>${s.name}</td><td class="mono">${s.raw}</td>
+        <td class="mono${s.out_of_range ? " tc-oor" : ""}">${s.choice != null ? UI.esc(s.choice) : s.physical}</td>
+        <td>${s.unit || ""}</td><td class="mono">${s.start_bit}+${s.length}</td>
+        <td>${s.byte_order === "big_endian" ? "Motorola" : "Intel"}</td></tr>`).join("") +
+      `</tbody></table>`;
+
+    E("Decode").innerHTML =
+      `<div class="sub-h" data-tip="${o.say.decode}">` +
+      `${UI.esc(f.name || "")} <span class="ui-count">DLC ${bytes.length}</span></div>` +
+      byteRow +
+      `<div class="tv-split">${table}<div>${grid}</div></div>`;
+    E("SigTable").addEventListener("click", (e) => {
+      const tr = e.target.closest("tr[data-sig]"); if (!tr) return;
+      tvSelSig = +tr.dataset.sig; tvRenderDecode(tvDecoded);
+    });
+  }
+
+  return {
+    poll, apply: tvApplyMode, pins: tvPins,
+    // The definition is known before the first poll (its pins belong to every view).
+    define(name) {
+      if (name === tvDefinition) return;
+      tvDefinition = name; tvTilesShape = ""; tvIdsShape = "";
+      if (o.onPins) o.onPins(tvPins());
+    },
+    setPins(p) { tvSetPins(p); tvTilesShape = ""; },
+    // Forget what was seen: another source, or a reset.
+    reset() {
+      tvSelId = null; tvDecoded = null; tvLastLive = tvLastSigs = null;
+      tvBytesSeen.clear(); tvSigSeen.clear(); tvTilesShape = ""; tvIdsShape = "";
+      E("Decode").innerHTML = "";
+    },
+  };
 }
 
-function tvPaintTile(el, t, now) {
-  const { m, s } = t;
-  const stale = tvIsStale(m);
-  const text = s.choice != null;
-  const val = text ? s.choice : s.physical;
-  const unit = text ? "" : (s.unit || "");
-  if (el.dataset.v !== val + "|" + unit) {
-    el.dataset.v = val + "|" + unit;
-    const v = el.querySelector(".tv-tile-val");
-    v.innerHTML = `${UI.esc(String(val))}<span class="tv-tile-unit">${UI.esc(unit)}</span>`;
-    v.title = text ? String(val) : "";
-  }
-  const seen = tvSigSeen.get(t.key);
-  el.classList.toggle("is-text", text);
-  el.classList.toggle("stale", stale);
-  el.classList.toggle("is-oor", !!s.out_of_range);
-  el.classList.toggle("is-changed", !stale && !!(seen && seen.at && now - seen.at < TV_FLASH_MS));
-  const tags = [];
-  if (s.patch === "set") tags.push(`<span class="tag warn" data-tip="Patch is holding this value: the log said otherwise. The device gets this one.">Forced</span>`);
-  else if (s.patch) tags.push(`<span class="tag info" data-tip="Patch rewrites this (${s.patch}) so it stays continuous across loops.">Rewritten</span>`);
-  if (s.out_of_range) tags.push(`<span class="tag warn" data-tip="Outside the definition's own range${s.min != null ? ` (${s.min} to ${s.max})` : ""}.">Out of range</span>`);
-  if (stale) tags.push(`<span>Not sent for ${tvFmtAge(m.age_s)}</span>`);
-  const foot = tags.join("");
-  const footEl = el.querySelector(".tv-tile-foot");
-  if (footEl.innerHTML !== foot) footEl.innerHTML = foot;
-  el.dataset.tip = `${m.name || ""} · 0x${m.id_hex} · raw ${s.raw}` +
-    (s.min != null && s.max != null ? ` · range ${s.min} to ${s.max}${s.unit ? " " + s.unit : ""}` : "") +
-    (m.period_ms ? ` · every ${tvFmtPeriod(m.period_ms)}` : "") + ". Click to see its bytes.";
-}
-
-// A tile opens its ID in Bytes with that signal's bits highlighted: nothing is lost.
-function tvOpenInBytes(key) {
-  const t = tvLastSigs && tvLastSigs.messages
-    .flatMap((m) => (m.signals || []).map((s) => ({ m, s })))
-    .find(({ m, s }) => `${m.id_hex}:${s.name}` === key);
-  if (!t) return;
-  tvMode = "bytes"; UI.store.set("tv.mode", "bytes");
-  tvSelId = t.m.id; tvSelSigName = t.s.name; tvScrollToSel = true;
-  tvIdsShape = "";
-  tvApplyMode();
-  pollTxVerify();
-}
-function tvTogglePin(key) {
-  const pins = tvPins();
-  const i = pins.indexOf(key);
-  if (i >= 0) pins.splice(i, 1); else pins.push(key);
-  // Pinning while looking at All stays in All — jumping to a one-tile Pinned view would lose the place.
-  if (tvShow === null) tvShow = "all";
-  tvSetPins(pins);
-  tvTilesShape = "";
-  tvRenderTiles();
-}
-$("tvTiles").addEventListener("click", (e) => {
-  const act = e.target.closest("[data-act]");
-  if (act && act.dataset.act === "def") return void $("tvDefFile").click();
-  const pin = e.target.closest(".tv-pin");
-  const tile = e.target.closest(".tv-tile");
-  if (!tile) return;
-  if (pin) return void tvTogglePin(tile.dataset.key);
-  if (window.getSelection && String(window.getSelection()).length) return;   // a text selection, not a click
-  tvOpenInBytes(tile.dataset.key);
+// ---- TX replay: what was handed to the adapter, after any patch
+let tvRecording = false;
+const txWire = wireView({
+  p: "tv", path: "/api/tx/live", key: (m, s) => `${m.id_hex}:${s.name}`,
+  upload: () => $("tvDefFile").click(),
+  say: {
+    ids: "transmitted IDs", none: "Nothing transmitted yet.", nonePinned: "None of the pinned signals has been transmitted yet.",
+    needDef: "Upload the device's Signature JSON or a DBC to see each transmitted signal as a tile.", upload: "Upload JSON / DBC",
+    stopped: "Not sent", once: "sent once",
+    pin: "Pin it: pinned signals show first, in the order you pin them — match the device's cloud panel.",
+    decode: "What the cloud should display for these bytes. Click a signal to highlight its bits.",
+  },
+  status(live) {
+    tvRecording = !!live.recording;
+    $("tvStatus").textContent = `${live.frames.toLocaleString()} frames transmitted · ${live.unique_ids} IDs` +
+      (live.recording ? ` · recording ${live.recorded.toLocaleString()}` : " · not recording");
+    $("btnTvRecord").textContent = live.recording ? "Stop recording" : "Start recording";
+  },
 });
-$("tvTiles").addEventListener("keydown", (e) => {
-  const tile = e.target.closest(".tv-tile");
-  if (!tile || e.target.closest(".tv-pin") || (e.key !== "Enter" && e.key !== " ")) return;
-  e.preventDefault();
-  tvOpenInBytes(tile.dataset.key);
-});
-$("tvSearch").addEventListener("input", () => { tvSearch = $("tvSearch").value; tvTilesShape = ""; tvRenderTiles(); });
-tvApplyMode();
-
-async function tvLoadDecode() {
-  if (tvSelId === null) return;
-  const hex = `0x${tvSelId.toString(16).toUpperCase()}`;
-  $("tvSelId").textContent = hex;
-  const r = await api(`/api/tx/live/decode?frame_id=${tvSelId}`);
-  // Every failure here has a different fix, so each says which one it is rather
-  // than leaving an empty panel: no definition loaded, or this ID isn't in it.
-  if (!r || !r.ok || r.error) {
-    const raw = ((tvLastLive && tvLastLive.ids) || []).find((x) => x.id === tvSelId);
-    // No definition: the raw bytes are the whole answer, and the line above says
-    // why there is nothing more. Not in it: say so, and how many it does cover.
-    $("tvDecode").innerHTML = tvRawOnly(raw) + (tvDefIds.size
-      ? warnLine(`${hex} is not in ${UI.esc($("tvDefName").textContent)} — it describes ` +
-                 `${tvDefIds.size} messages. Rows with an amber mark are in it.`)
-      : "");
-    return;
-  }
-  tvDecoded = r;
-  if (tvSelSigName) {                                  // opened from a tile: select that signal
-    const i = (r.signals || []).findIndex((s) => s.name === tvSelSigName);
-    if (i >= 0) tvSelSig = i;
-    tvSelSigName = null;
-  }
-  tvRenderDecode(r);
-}
-
-// The raw bytes are always worth showing — they are the thing under test, and
-// they do not depend on having a definition at all.
-function tvRawOnly(row) {
-  if (!row) return "";
-  const bytes = row.data.match(/../g) || [];
-  const now = performance.now();
-  return `<div class="sub-h">Raw payload <span class="ui-count">DLC ${row.dlc}</span></div>` +
-    `<table class="byteview"><thead><tr><th>byte</th>` +
-    bytes.map((_, i) => `<th>${i}</th>`).join("") + `</tr></thead><tbody><tr><th>hex</th>` +
-    bytes.map((b, i) => `<td${tvByteLit(row.id, i, now) ? ' class="chg"' : ""}>${b}</td>`).join("") + `</tr></tbody></table>`;
-}
-
-// Purpose-built lightweight renderer — the Frame Decoder's grid is bound to its
-// own selection state, and duplicating 30 lines beats refactoring it from under
-// a working view.
-function tvRenderDecode(f) {
-  const COLS = [7, 6, 5, 4, 3, 2, 1, 0];
-  const bytes = f.bytes || [];
-  const sigs = f.signals || [];
-  if (tvSelSig >= sigs.length) tvSelSig = 0;
-
-  const now = performance.now();
-  const byteRow = `<table class="byteview"><thead><tr><th>byte</th>` +
-    bytes.map((_, i) => `<th>${i}</th>`).join("") + `</tr></thead><tbody><tr><th>hex</th>` +
-    bytes.map((b, i) => `<td${tvByteLit(f.id, i, now) ? ' class="chg"' : ""}>${b.toString(16).toUpperCase().padStart(2, "0")}</td>`).join("") +
-    `</tr></tbody></table>`;
-
-  const owner = {}, msb = {}, lsb = {};
-  sigs.forEach((s, i) => {
-    (s.cells || []).forEach((c) => { owner[c[0] + ":" + c[1]] = i; });
-    if (s.msb_cell) msb[s.msb_cell[0] + ":" + s.msb_cell[1]] = i;
-    if (s.lsb_cell) lsb[s.lsb_cell[0] + ":" + s.lsb_cell[1]] = i;
-  });
-  let grid = `<table class="bitgrid"><thead><tr><th></th>` +
-    COLS.map((c) => `<th>${c}</th>`).join("") + `</tr></thead><tbody>`;
-  for (let b = 0; b < bytes.length; b++) {
-    grid += `<tr><th>${b}</th>` + COLS.map((c) => {
-      const key = b + ":" + c, bit = (bytes[b] >> c) & 1, mine = owner[key] === tvSelSig;
-      const cls = !mine ? "" : msb[key] === tvSelSig ? "bit-msb"
-                : lsb[key] === tvSelSig ? "bit-lsb" : "bit-hi";
-      return `<td class="${cls}">${bit}</td>`;
-    }).join("") + `</tr>`;
-  }
-  grid += `</tbody></table>`;
-
-  const table = `<table class="data-table" id="tvSigTable"><thead><tr>
-      <th>Signal</th><th>Raw</th><th>Value</th><th>Unit</th><th>Bits</th><th>Order</th></tr></thead><tbody>` +
-    sigs.map((s, i) => `<tr data-sig="${i}" class="row-pick ${i === tvSelSig ? "sel" : ""}">
-      <td>${s.name}</td><td class="mono">${s.raw}</td>
-      <td class="mono${s.out_of_range ? " tc-oor" : ""}">${s.physical}</td>
-      <td>${s.unit || ""}</td><td class="mono">${s.start_bit}+${s.length}</td>
-      <td>${s.byte_order === "big_endian" ? "Motorola" : "Intel"}</td></tr>`).join("") +
-    `</tbody></table>`;
-
-  $("tvDecode").innerHTML =
-    `<div class="sub-h" data-tip="What the cloud should display for these bytes. Click a signal to highlight its bits.">` +
-    `${UI.esc(f.name || "")} <span class="ui-count">DLC ${bytes.length}</span></div>` +
-    byteRow +
-    `<div class="tv-split">${table}<div>${grid}</div></div>`;
-  $("tvSigTable").addEventListener("click", (e) => {
-    const tr = e.target.closest("tr[data-sig]"); if (!tr) return;
-    tvSelSig = +tr.dataset.sig; tvRenderDecode(tvDecoded);
-  });
-}
+txWire.apply();
 
 $("btnTvRecord").addEventListener("click", async () => {
   const r = await POST(tvRecording ? "/api/tx/record/stop" : "/api/tx/record/start");
@@ -1758,9 +1811,8 @@ $("btnTvRecord").addEventListener("click", async () => {
 });
 $("btnTvReset").addEventListener("click", async () => {
   await POST("/api/tx/record/reset");
-  tvSelId = null; tvDecoded = null;
-  tvBytesSeen.clear(); tvSigSeen.clear(); tvTilesShape = ""; tvIdsShape = "";
-  $("tvDecode").innerHTML = ""; $("tvReport").innerHTML = "";
+  txWire.reset();
+  $("tvReport").innerHTML = "";
   $("tvVerdict").innerHTML = `<div class="muted-line">No cloud log uploaded.</div>`;
   txSum("sumVerify", "No comparison yet");
 });
@@ -1772,7 +1824,7 @@ $("tvDefFile").addEventListener("change", async (e) => {
   if (!r.ok) return setStatus(r.error);
   $("tvDefName").textContent = r.definition;
   e.target.value = "";                               // the same file can be uploaded again
-  pollTxVerify();                                    // the definition decides the default view and the pins
+  txWire.poll();                                     // the definition decides the default view and the pins
 });
 
 $("btnTvCloud").addEventListener("click", () => $("tvCloudFile").click());
@@ -2774,11 +2826,13 @@ $("btnFdFill").addEventListener("click", () => {
 
 // ----------------------- Converter workbench (upload · edit · select · export)
 let cvModel = null, cvSourceFmt = null, cvSourceName = null, cvEdited = false, cvEditMode = false;
+let cvTab = "signals", cvFileObj = null, cvText = null, cvChecks = null;
+let cvTextOwn = true;                            // cvText is the file itself, not the repair of it
+let cvSourceBase = 16;                           // how the uploaded JSON writes its IDs; a merge can change the model's
 const CV_FMT = { dbc: "DBC", json: "JSON", csv: "CSV", canplus: "CanPlus XML" };
-// CAN IDs read in hex for DBC/CSV (engineer convention, matches the source);
-// JSON keeps decimal because its keys are native decimal. Display only — the
-// model frame_id stays an int, so conversions/exports are unchanged.
-const cvIdHex = () => cvSourceFmt !== "json";
+// CAN IDs read in hex, except from a JSON whose keys are decimal (id_base 10).
+// Display only — the model frame_id stays an int, so conversions are unchanged.
+const cvIdHex = () => cvSourceFmt !== "json" || cvModel.id_base === 16;
 const cvFmtId = (id) => (cvIdHex() ? "0x" + (id || 0).toString(16).toUpperCase() : String(id));
 const cvParseId = (val) => {
   const t = String(val).trim();
@@ -2805,34 +2859,76 @@ function cvBeDoubt() { return null; }
 $("btnCvUpload").addEventListener("click", () => $("cvFile").click());
 $("cvFile").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
+  e.target.value = "";                           // the same file again, corrected, must load again
   $("cvFileName").textContent = f.name; $("cvStatus").textContent = "Parsing…";
-  const fd = new FormData(); fd.append("file", f);
   let r;
-  try { r = await fetch("/api/convert/parse", { method: "POST", body: fd }).then((x) => x.json()); }
+  try { r = await apiUpload("/api/convert/parse", f); }
   catch (err) { $("cvStatus").textContent = "Network error: " + err; return; }
-  if (!r.ok) { $("cvStatus").textContent = "Error: " + r.error; cvModel = null; renderCv(); return; }
-  cvModel = r.model; cvSourceFmt = r.source_fmt; cvSourceName = r.source_name;
-  cvEdited = false; cvEditMode = false;          // #1: open in read-only view mode
+  cvUndo = []; cvFileObj = f;
+  cvOpen(r);
+});
+// What the server read out of a file, put on the page: an upload, or the repair of one.
+function cvOpen(r) {
+  cvText = r.text || null; cvChecks = r.checks || null; cvJsonSide = "new"; cvTextOwn = !r.repairs;
+  $("cvBad").classList.toggle("hidden", !!r.ok || !r.checks);
+  if (!r.ok) {
+    // A JSON that does not open still shows where it is wrong.
+    cvModel = null; renderCv();
+    $("cvSrcChip").classList.add("hidden"); $("cvSelCount").textContent = "";
+    $("cvStatus").textContent = !r.checks ? "Error: " + r.error
+      : "Could not open this file." + (r.checks.repairable ? " It can be repaired." : "");
+    if (r.checks) { cvRenderChecks($("cvBad"), r.checks); $("cvEmpty").classList.add("hidden"); }
+    return;
+  }
+  cvModel = r.model; cvSourceFmt = r.source_fmt; cvSourceName = r.source_name; cvSourceBase = r.model.id_base;
+  cvEdited = !!r.repairs; cvEditMode = false;    // #1: open in read-only view mode
   cvModel.messages.forEach((m) => m.signals.forEach((s) => (s._sel = true)));   // select all by default
   $("cvStatus").textContent = "";
-  $("cvWarnings").innerHTML = (r.warnings && r.warnings.length)
-    ? cvWarnBox(r.warnings, "from parsing") : "";
+  $("cvWarnings").innerHTML = (r.repairs ? cvRepairBox(r.repairs) : "") + ((r.warnings && r.warnings.length)
+    ? cvWarnBox(r.warnings, "from parsing") : "");
   cvBuildFormatOptions();
   renderCv();
-});
+}
+const cvRepairBox = (done) => !done.length ? "" : `<div class="notes-box is-ok">
+    <div class="notes-h">${UI.ico("check")}<span>${done.length === 1 ? "Repaired" : `${done.length} repairs`}</span></div>
+    <ul>${done.map((w) => `<li>${UI.esc(w)}</li>`).join("")}</ul></div>`;
+
+// Repair: the file as it was read when nothing was changed yet - a CAN ID written twice is
+// only visible there - otherwise what is open now. The file on this PC stays as it is.
+async function cvRepair() {
+  if (cvModel && cvEdited) {
+    const before = cvSnapshot();
+    const r = await POST("/api/convert/repair-model", { model: cvModel });
+    if (!r.ok) return void setStatus(`Could not repair: ${r.error}`);
+    cvUndo.push(before);
+    $("cvWarnings").innerHTML = cvRepairBox(r.repairs);
+    return cvSetModel(r.model, true);
+  }
+  const before = cvModel ? cvSnapshot() : null;
+  const r = await apiUpload("/api/convert/repair", cvFileObj);
+  if (!r.ok) return void setStatus(`Could not repair: ${r.error}`);
+  if (before) cvUndo.push(before);
+  $("cvBad").classList.add("hidden");
+  cvTab = "checks";                              // what is left there needs a person
+  cvOpen(r);
+}
+for (const id of ["cvBad", "cvPaneChecks"])
+  $(id).addEventListener("click", (e) => { if (e.target.closest("[data-repair]")) { e.stopPropagation(); cvRepair(); } });
 
 function cvWarnBox(warns, ctx) {
   return `<div class="notes-box">
     <div class="notes-h">${ICONS.alert}<span>${warns.length} note${warns.length === 1 ? "" : "s"} ${ctx || ""}</span></div>
-    <ul>${warns.map((w) => `<li>${w}</li>`).join("")}</ul></div>`;
+    <ul>${warns.map((w) => `<li>${UI.esc(w)}</li>`).join("")}</ul></div>`;
 }
 
 function cvBuildFormatOptions() {
   const sel = $("cvTo"), prev = sel.value;
   const opts = [];
   ["json", "dbc", "csv"].forEach((f) => {
-    if (f === cvSourceFmt && !cvEdited) return;        // #1: hide same-format until edited
-    opts.push(`<option value="${f}">${f === cvSourceFmt ? CV_FMT[f] + " (save edits)" : CV_FMT[f]}</option>`);
+    // The same format back is worth having once something was edited — and always for a
+    // JSON, which comes back formatted and with the platform's field names and offsets.
+    if (f === cvSourceFmt && !cvEdited && f !== "json") return;
+    opts.push(`<option value="${f}">${f === cvSourceFmt && f !== "json" ? CV_FMT[f] + " (save edits)" : CV_FMT[f]}</option>`);
   });
   sel.innerHTML = opts.join("");
   if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
@@ -2842,7 +2938,7 @@ function renderCv() {
   const wb = $("cvWorkbench"), empty = $("cvEmpty");
   if (!cvModel) { wb.classList.add("hidden"); empty.classList.remove("hidden"); return; }
   empty.classList.add("hidden"); wb.classList.remove("hidden");
-  const chip = $("cvSrcChip"); chip.textContent = "source: " + CV_FMT[cvSourceFmt]; chip.classList.remove("hidden");
+  const chip = $("cvSrcChip"); chip.textContent = CV_FMT[cvSourceFmt]; chip.classList.remove("hidden");
   const et = $("cvEditToggle");
   et.innerHTML = cvEditMode ? `${CV_ICON.lock}<span>Editing — click to lock</span>` : `${CV_ICON.edit}<span>Edit</span>`;
   et.classList.toggle("cv-editing", cvEditMode);
@@ -2871,6 +2967,7 @@ function renderCv() {
   }).join("");
   $("cvTable").innerHTML = html || `<div class="muted-line" style="padding:14px">No signals match "${filter}".</div>`;
   cvUpdateSelCount(); cvUpdateLoss();
+  renderCvPane();
 }
 
 function cvSigRow(mi, si, s) {
@@ -2880,7 +2977,7 @@ function cvSigRow(mi, si, s) {
   const ro = cvEditMode ? "" : "readonly", dis = cvEditMode ? "" : "disabled";
   return `<tr>
     <td style="text-align:center"><input type="checkbox" ${s._sel ? "checked" : ""} onchange="cvToggleSig(${mi},${si},this.checked)" /></td>
-    <td><input class="cv-in" value="${escAttr(s.name)}" ${ro} onchange="cvEdit(${mi},${si},'name',this.value)" />${warn}</td>
+    <td><input class="cv-in cv-in-name" value="${escAttr(s.name)}" ${ro} onchange="cvEdit(${mi},${si},'name',this.value)" />${warn}</td>
     <td><input class="cv-in n" value="${s.start_bit}" ${ro} onchange="cvEdit(${mi},${si},'start_bit',this.value)" /></td>
     <td><input class="cv-in n" value="${s.length}" ${ro} onchange="cvEdit(${mi},${si},'length',this.value)" /></td>
     <td><select class="cv-in" ${dis} onchange="cvEdit(${mi},${si},'byte_order',this.value)">
@@ -2916,7 +3013,9 @@ window.cvEditMsg = (mi, key, val) => {
   cvMarkEdited();
 };
 function cvMarkEdited() {
+  cvUndo = [];                                   // taking a merge back would take this edit with it
   if (!cvEdited) { cvEdited = true; cvBuildFormatOptions(); }
+  cvRecheck();
 }
 window.cvToggleSig = (mi, si, on) => { cvModel.messages[mi].signals[si]._sel = on; cvUpdateSelCount(); cvUpdateLoss(); };
 window.cvToggleMsg = (mi, on) => { cvModel.messages[mi].signals.forEach((s) => (s._sel = on)); renderCv(); };
@@ -2927,8 +3026,10 @@ $("cvSearch").addEventListener("input", renderCv);
 $("cvTo").addEventListener("change", cvUpdateLoss);
 $("btnCvClear").addEventListener("click", () => {
   cvModel = null; cvSourceFmt = null; cvSourceName = null; cvEdited = false; cvEditMode = false;
-  $("cvFile").value = "";
-  $("cvFileName").textContent = "no file selected";
+  cvFileObj = cvText = cvChecks = cvOther = null; cvTab = "signals"; cvJsonText = ""; cvUndo = [];
+  $("cvFile").value = ""; $("cvSearch").value = "";
+  $("cvBad").classList.add("hidden");
+  $("cvFileName").textContent = "No file selected";
   $("cvSrcChip").classList.add("hidden");
   $("cvStatus").textContent = ""; $("cvWarnings").innerHTML = ""; $("cvSelCount").textContent = "";
   renderCv();
@@ -2951,10 +3052,10 @@ function cvUpdateLoss() {
     }));
     const d = [];
     if (u) d.push(`units (${u})`); if (r) d.push(`min/max (${r})`); if (v) d.push(`value tables (${v})`); if (c) d.push(`comments (${c})`);
-    d.push("message names");
-    msg = `→ JSON will drop: ${d.join(", ")}.`;
+    if (cvModel.messages.some((m) => !/^MSG_/.test(m.name))) d.push("message names");
+    msg = d.length ? `A JSON has no place for ${d.join(", ")}.` : "";
   } else {
-    msg = `→ ${CV_FMT[to]} preserves all fields.`;
+    msg = `${CV_FMT[to]} keeps every field.`;
   }
   let dbt = 0;
   cvModel.messages.forEach((m) => m.signals.forEach((s) => { if (s._sel && cvBeDoubt(s.start_bit, s.length, s.byte_order)) dbt++; }));
@@ -2962,9 +3063,8 @@ function cvUpdateLoss() {
   $("cvLoss").textContent = msg;
 }
 
-$("btnCvDownload").addEventListener("click", async () => {
-  if (!cvModel) return;
-  const to = $("cvTo").value;
+// What is ticked, as the model the server reads.
+function cvSelection() {
   // Carry id_base: the export writes JSON keys in the source's base (hex for a
   // DBC/CSV), and this model is rebuilt from scratch, so dropping it here would
   // silently renumber 0x120 back into "288".
@@ -2978,6 +3078,11 @@ $("btnCvDownload").addEventListener("click", async () => {
       is_extended: !!m.is_extended, dlc: parseInt(m.dlc, 10) || 8, signals: sigs,
     });
   });
+  return fm;
+}
+$("btnCvDownload").addEventListener("click", async () => {
+  if (!cvModel) return;
+  const to = $("cvTo").value, fm = cvSelection();
   if (!fm.messages.length) { $("cvStatus").textContent = "Select at least one signal."; return; }
   $("cvStatus").textContent = "Preparing…";
   const r = await POST("/api/convert/export", { model: fm, to, source_name: cvSourceName });
@@ -2986,9 +3091,729 @@ $("btnCvDownload").addEventListener("click", async () => {
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = r.filename; a.click();
   $("cvStatus").textContent = `Downloaded ${r.filename}`;
   $("cvWarnings").innerHTML = (r.warnings && r.warnings.length)
-    ? cvWarnBox(r.warnings, "— annotated in the file")
-    : `<div class="muted-line ok-ink">Clean conversion — downloaded ${r.filename}</div>`;
+    ? cvWarnBox(r.warnings, "on the download")
+    : `<div class="muted-line ok-ink">Nothing was lost in the conversion.</div>`;
 });
+
+// ---- the four panes: signals, checks, the JSON itself, a second file ----------
+const CV_LEVEL = { bad: ["bad", "Wrong"], warn: ["warn", "Check"], info: ["", "Note"], ok: ["ok", "OK"] };
+const levelTag = (lv) => `<span class="tag ${CV_LEVEL[lv][0]}">${CV_LEVEL[lv][1]}</span>`;
+
+function cvSetTab(tab) { cvTab = tab; renderCvPane(); }
+function renderCvPane() {
+  if (!cvModel) return;
+  $("btnCvUndo").classList.toggle("hidden", !cvUndo.length);
+  const n = cvChecks ? cvChecks.counts.bad + cvChecks.counts.warn : 0;
+  segButtons($("cvTabs"), [
+    { id: "signals", label: "Signals" },
+    { id: "checks", label: `Checks <span class="ui-count">${n}</span>` },
+    { id: "json", label: "JSON" },
+    { id: "compare", label: "Compare" },
+  ], cvTab, cvSetTab);
+  for (const [id, pane] of [["signals", "cvPaneSignals"], ["checks", "cvPaneChecks"], ["json", "cvPaneJson"], ["compare", "cvPaneCompare"]])
+    $(pane).classList.toggle("hidden", id !== cvTab);
+  if (cvTab === "checks") cvRenderChecks($("cvPaneChecks"), cvChecks);
+  if (cvTab === "json") cvRenderJson();
+  if (cvTab === "compare") cvRenderCompare();
+}
+
+function cvRenderChecks(host, c) {
+  const rows = (c ? c.findings : []).map((f) => `
+    <tr class="${f.signal && cvModel ? "row-pick" : ""}" data-signal="${UI.esc(f.signal)}">
+      <td>${levelTag(f.level)}</td><td>${UI.esc(f.area)}</td><td class="mono">${UI.esc(f.id)}</td>
+      <td>${UI.esc(f.signal)}</td><td class="cell-wrap">${UI.esc(f.text)}</td>
+      <td class="mono">${f.fix == null ? "" : UI.esc(f.fix)}</td></tr>`).join("");
+  host.innerHTML = `
+    <div class="panel-head"><span class="ph-t">Checks <span class="ui-count">${c && c.signals ? `${c.signals} signals in ${c.ids} IDs` : ""}</span></span>
+      <span class="ph-tools">${c && c.repairable ? `<button type="button" class="${cvModel ? "btn-mini" : "btn btn-primary"} btn-ico" data-repair
+        data-tip="Corrects everything that has an entry under Repair. The file on this PC is not changed: Download saves the result.">${UI.ico("wrench")}<span>Repair</span></button>` : ""}</span></div>
+    <div class="table-wrap"><table class="data-table">
+      <thead><tr><th>Result</th><th>Area</th><th>CAN ID</th><th>Signal</th><th>Finding</th>
+        <th data-tip="What it becomes. Names and offsets are corrected in every download, the rest when you repair. An empty place needs you.">Repair</th></tr></thead>
+      <tbody>${rows || '<tr class="empty-row"><td colspan="6">Nothing to correct.</td></tr>'}</tbody></table></div>`;
+}
+$("cvPaneChecks").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr.row-pick");
+  if (!tr || String(window.getSelection())) return;       // a click that ends a selection is a copy
+  $("cvSearch").value = tr.dataset.signal;
+  cvSetTab("signals");
+  renderCv();
+});
+// The checks again: after an edit the file is no longer what it was, so its layout is
+// checked; unedited, the file itself is (a signed offset is only visible there).
+let cvCheckTimer = null;
+function cvRecheck() {
+  clearTimeout(cvCheckTimer);
+  cvCheckTimer = setTimeout(async () => {
+    if (!cvModel) return;
+    const r = cvEdited || !cvFileObj ? await POST("/api/convert/check", { model: cvModel, source_fmt: cvSourceFmt })
+      : await apiUpload("/api/convert/parse", cvFileObj);
+    if (r.checks) { cvChecks = r.checks; renderCvPane(); }
+  }, 250);
+}
+
+// The JSON as it will be written, each changed line with what it was.
+const JSON_KEYS = ["fieldName", "reverse", "startingBit", "size", "evData", "multiplier", "offset", "signed"];
+function jsonSourceIndex() {
+  // The uploaded JSON's own entries by where they sit, to say what a line was.
+  const out = {};
+  if (cvSourceFmt !== "json" || !cvText) return out;
+  try {
+    const d = JSON.parse(cvText.replace(/^﻿/, "")), base = cvSourceBase === 16 ? 16 : 10;
+    for (const [id, sigs] of Object.entries(d)) for (const s of [].concat(sigs))
+      out[[parseInt(id, base), s.reverse || 0, s.startingBit, s.size].join("|")] = s;
+  } catch (e) { /* not readable as it stands: nothing to compare with */ }
+  return out;
+}
+const jVal = (v) => (typeof v === "string" ? `<span class="js">"${UI.esc(v)}"</span>` : `<span class="jn">${UI.esc(JSON.stringify(v))}</span>`);
+const jLine = (html, was) => `<div class="jl${was === undefined ? "" : " is-new"}">${html}${was === undefined ? "" : `<span class="cv-was">was ${UI.esc(was)}</span>`}</div>`;
+function jsonHtml(data, wasOf) {
+  const ids = Object.keys(data);
+  return jLine("{") + ids.map((id, i) => {
+    const sigs = [].concat(data[id]);
+    const body = sigs.map((s, j) => {
+      const keys = Object.keys(s);
+      return jLine("        {") + keys.map((k, n) => jLine(
+        `            <span class="jk">"${UI.esc(k)}"</span>: ${jVal(s[k])}${n < keys.length - 1 ? "," : ""}`,
+        wasOf(id, s, k))).join("") + jLine(`        }${j < sigs.length - 1 ? "," : ""}`);
+    }).join("");
+    return `<details open><summary>${jLine(`    <span class="jk">"${UI.esc(id)}"</span>: [<span class="jc">${sigs.length} signal${sigs.length === 1 ? "" : "s"}</span>`)}</summary>` +
+      body + jLine(`    ]${i < ids.length - 1 ? "," : ""}`) + "</details>";
+  }).join("") + jLine("}");
+}
+let cvJsonText = "", cvJsonSide = "new";
+async function cvRenderJson() {
+  const host = $("cvJson"), model = cvSelection();
+  const sides = cvSourceFmt === "json" && cvTextOwn ? [{ id: "new", label: "As downloaded" }, { id: "old", label: "As uploaded" }] : [];
+  if (!sides.length) cvJsonSide = "new";
+  $("cvJsonSide").classList.toggle("hidden", !sides.length);
+  segButtons($("cvJsonSide"), sides, cvJsonSide, (v) => { cvJsonSide = v; cvRenderJson(); });
+  if (cvJsonSide === "old") {
+    let data; try { data = JSON.parse(cvText.replace(/^﻿/, "")); } catch (e) { data = null; }
+    cvJsonText = cvText;
+    $("cvJsonCount").textContent = "";
+    host.innerHTML = data ? jsonHtml(data, () => undefined) : badLine("This file is not valid JSON.");
+    return;
+  }
+  if (!model.messages.length) { host.innerHTML = ""; $("cvJsonCount").textContent = "No signals selected"; cvJsonText = ""; return; }
+  const r = await POST("/api/convert/json", { model });
+  if (!r.ok) { host.innerHTML = badLine(UI.esc(r.error)); return; }
+  cvJsonText = r.content;
+  const data = JSON.parse(r.content), src = jsonSourceIndex(), base = model.id_base === 10 ? 10 : 16;
+  const fromName = {};
+  r.names.forEach((x) => { fromName[`${x.id}|${x.to}`] = x.from; });
+  let changed = 0, added = 0;
+  const gone = new Set(Object.keys(src)), fromFile = gone.size > 0;
+  const wasOf = (id, s, k) => {
+    const fid = parseInt(id, Object.keys(data).some((x) => /[a-f]|^0/i.test(x)) ? 16 : base);
+    const place = [fid, s.reverse, s.startingBit, s.size].join("|"), old = src[place];
+    let was;
+    gone.delete(place);
+    if (fromFile && !old && k === "fieldName") added++;
+    if (old) was = JSON.stringify(old[k]) === JSON.stringify(s[k]) ? undefined : old[k] === undefined ? "left out" : String(old[k]);
+    else if (k === "fieldName" && `${fid}|${s[k]}` in fromName) was = fromName[`${fid}|${s[k]}`];
+    if (was !== undefined) changed++;
+    return was;
+  };
+  host.innerHTML = jsonHtml(data, wasOf);
+  $("cvJsonCount").textContent = [[changed, `line${changed === 1 ? "" : "s"} changed`], [added, `signal${added === 1 ? "" : "s"} added`],
+    [gone.size, `signal${gone.size === 1 ? "" : "s"} left out`]].filter((x) => x[0]).map((x) => x.join(" ")).join(", ") || "Nothing changed";
+}
+$("btnCvCopy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(cvJsonText); setStatus("JSON copied"); }
+  catch (e) { setStatus("Could not copy the JSON"); }
+});
+
+// A second definition beside this one, in any format.
+let cvOther = null, cvOtherName = "", cvCmpAll = false, cvCmpRows = [];
+const CV_STATE = { changed: ["bad", "Different"], moved: ["info", "Other CAN ID"], only_a: ["warn", "Only here"],
+  only_b: ["warn", "Only there"], renamed: ["info", "Other name"], same: ["ok", "Same"] };
+const cvHereName = () => (cvFileObj ? cvFileObj.name : cvSourceName);
+async function cvRenderCompare() {
+  const host = $("cvCmp");
+  UI.setLabel($("btnCvCmp"), "upload", cvOther ? "Upload another" : "Upload second file");
+  $("cvCmpView").classList.toggle("hidden", !cvOther);
+  $("btnCvMerge").classList.toggle("hidden", !cvOther);
+  if (!cvOther) {
+    $("cvCmpCount").textContent = "";
+    host.innerHTML = '<table class="data-table"><tbody><tr class="empty-row"><td>No second file yet.</td></tr></tbody></table>';
+    return;
+  }
+  const r = await POST("/api/convert/compare", { a: cvModel, b: cvOther });
+  if (!r.ok) { host.innerHTML = badLine(UI.esc(r.error)); return; }
+  cvCmpRows = r.rows;
+  const c = r.counts, diff = r.rows.length - c.same;
+  $("btnCvMerge").disabled = !diff;
+  segButtons($("cvCmpView"), [{ id: "diff", label: `Differences <span class="ui-count">${diff}</span>` },
+    { id: "all", label: `All <span class="ui-count">${r.rows.length}</span>` }], cvCmpAll ? "all" : "diff",
+    (v) => { cvCmpAll = v === "all"; cvRenderCompare(); });
+  $("cvCmpCount").textContent = [[c.changed, "different"], [c.moved, "under another CAN ID"], [c.renamed, "with another name"], [c.only_a, "only here"],
+    [c.only_b, "only there"], [c.same, "the same"]].filter((x) => x[0]).map((x) => `${x[0]} ${x[1]}`).join(", ");
+  const act = (i, what, icon, label, tone) =>
+    `<button type="button" class="btn-mini btn-ico ${tone || ""}" data-row="${i}" data-do="${what}">${UI.ico(icon)}<span>${label}</span></button>`;
+  const rows = r.rows.map((x, i) => (!cvCmpAll && x.state === "same" ? "" : `
+    <tr><td><span class="tag ${CV_STATE[x.state][0]}">${CV_STATE[x.state][1]}</span></td>
+      <td class="mono">${UI.esc(x.id_text)}</td><td class="num">${x.start}</td><td>${UI.esc(x.a)}</td><td>${UI.esc(x.b)}</td>
+      <td>${x.diffs.filter((d) => d.key !== "name").map((d) => `${d.field} <b>${UI.esc(d.a)}</b> here, <b>${UI.esc(d.b)}</b> there`).join("; ")}</td>
+      <td class="row-actions">${x.state === "only_b" ? act(i, "add", "plus", "Add") : ""}${x.diffs.length ? act(i, "take", "merge", "Replace") : ""}${x.at_a ? act(i, "delete", "trash", "Delete", "danger") : ""}</td></tr>`)).join("");
+  host.innerHTML = `<table class="data-table"><thead><tr><th>Result</th><th>CAN ID</th><th class="num">Start bit</th>
+    <th>${UI.esc(cvHereName())}</th><th>${UI.esc(cvOtherName)}</th><th>Difference</th>
+    <th class="cv-act" data-tip="Add takes a signal over from the second file. Replace makes this one as the second file has it. Delete takes it out of this one.">Change</th></tr></thead>
+    <tbody>${rows || '<tr class="empty-row"><td colspan="7">The two files hold the same signals.</td></tr>'}</tbody></table>`;
+}
+
+// ---- add, delete, replace and merge. Only the open definition changes, never a file on
+// disk; Download saves it. Each step can be undone until a field is edited by hand.
+let cvUndo = [], cvBusy = false;
+const cvSnapshot = () => ({ model: JSON.stringify(cvModel), edited: cvEdited, text: cvText, own: cvTextOwn, checks: cvChecks });
+async function cvApply(actions) {
+  if (!actions.length || cvBusy) return;
+  const before = cvSnapshot();
+  cvBusy = true;
+  let r;
+  try { r = await POST("/api/convert/merge", { a: cvModel, b: cvOther, actions }); }
+  finally { cvBusy = false; }
+  if (!r.ok) return void setStatus(`Could not merge: ${r.error}`);
+  cvUndo.push(before);
+  if (cvUndo.length > 50) cvUndo.shift();
+  cvSetModel(r.model, true);
+  const d = r.done;
+  setStatus([[d.added, "added"], [d.replaced, "replaced"], [d.deleted, "deleted"]].filter((x) => x[0])
+    .map((x, i) => `${x[0]}${i ? "" : ` signal${x[0] === 1 ? "" : "s"}`} ${x[1]}`).join(", "));
+}
+function cvSetModel(model, edited) {
+  cvModel = model; cvEdited = edited;
+  cvModel.messages.forEach((m) => m.signals.forEach((s) => { if (s._sel === undefined) s._sel = true; }));
+  cvBuildFormatOptions();
+  renderCv();
+  cvRecheck();
+}
+$("cvCmp").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-do]");
+  if (!b) return;
+  const x = cvCmpRows[+b.dataset.row];
+  $("cvCmp").querySelectorAll("button").forEach((n) => (n.disabled = true));   // the rows are redrawn when it is done
+  cvApply([{ do: b.dataset.do, at_a: x.at_a, at_b: x.at_b }]);
+});
+$("btnCvUndo").addEventListener("click", () => {
+  const was = cvUndo.pop();
+  if (!was) return;
+  cvText = was.text; cvTextOwn = was.own; cvChecks = was.checks;
+  $("cvWarnings").innerHTML = "";
+  cvSetModel(JSON.parse(was.model), was.edited);
+});
+
+// Merge: what to take over, a tick each with how many signals it is about.
+const CV_MERGE = [
+  { id: "add", label: "Add the signals only there", on: true, has: (x) => x.state === "only_b" },
+  { id: "name", label: "Names from there", has: (x) => x.diffs.some((d) => d.key === "name") },
+  { id: "id", label: "CAN IDs from there", has: (x) => x.diffs.some((d) => d.key === "frame_id") },
+  { id: "values", label: "Position, multiplier and offset from there", has: (x) => x.diffs.some((d) => !["name", "frame_id"].includes(d.key)) },
+  { id: "delete", label: "Delete the signals only here", has: (x) => x.state === "only_a" },
+];
+const cvMergeTicked = () => CV_MERGE.filter((o) => $(`cvMerge_${o.id}`).checked).map((o) => o.id);
+$("btnCvMerge").addEventListener("click", () => {
+  $("cvMergeFiles").innerHTML = `<span>Here</span><b>${UI.esc(cvHereName())}</b><span>There</span><b>${UI.esc(cvOtherName)}</b>`;
+  $("cvMergeOpts").innerHTML = CV_MERGE.map((o) => {
+    const n = cvCmpRows.filter(o.has).length;
+    return `<label class="check"><input type="checkbox" id="cvMerge_${o.id}" ${o.on && n ? "checked" : ""} ${n ? "" : "disabled"} />
+      <span>${o.label}</span><span class="ui-count">${n}</span></label>`;
+  }).join("");
+  UI.setLabel($("btnCvMergeGo"), "merge", "Merge");
+  $("btnCvMergeGo").disabled = !cvMergeTicked().length;
+  $("cvMergeDlg").showModal();
+});
+$("cvMergeOpts").addEventListener("change", () => { $("btnCvMergeGo").disabled = !cvMergeTicked().length; });
+$("btnCvMergeNo").addEventListener("click", () => $("cvMergeDlg").close());
+$("btnCvMergeGo").addEventListener("click", () => {
+  const on = cvMergeTicked(), parts = on.filter((id) => ["name", "id", "values"].includes(id));
+  $("cvMergeDlg").close();
+  cvApply(cvCmpRows.flatMap((x) => {
+    const at = { at_a: x.at_a, at_b: x.at_b };
+    if (x.state === "only_b") return on.includes("add") ? [{ do: "add", ...at }] : [];
+    if (x.state === "only_a") return on.includes("delete") ? [{ do: "delete", ...at }] : [];
+    const mine = parts.filter((p) => CV_MERGE.find((o) => o.id === p).has(x));
+    return mine.length ? [{ do: "take", parts: mine, ...at }] : [];
+  }));
+});
+$("btnCvCmp").addEventListener("click", () => $("cvCmpFile").click());
+$("cvCmpFile").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  e.target.value = "";
+  let r = await apiUpload("/api/convert/parse", f);
+  if (!r.ok && r.checks && r.checks.repairable) {
+    const yes = await UI.confirm({ title: "Repair this file?", action: "Repair",
+      text: `${f.name} does not open.\n\n` + r.checks.findings.slice(0, 8).map((x) => `${x.text} ${x.fix}.`).join("\n") });
+    if (!yes) return;
+    r = await apiUpload("/api/convert/repair?names=false", f);
+  }
+  if (!r.ok) return void setStatus(`Could not read ${f.name}: ${r.error}`);
+  cvOther = r.model; cvOtherName = f.name;
+  cvRenderCompare();
+});
+
+// The platform's header list: uploaded once, kept on this PC.
+let cvNames = { count: 0, source: "" };
+function cvShowNames(r) {
+  cvNames = r;
+  $("cvNamesCount").textContent = r.count ? Number(r.count).toLocaleString() : "No list";
+}
+api("/api/fieldnames").then(cvShowNames).catch(() => {});
+$("btnCvNames").addEventListener("click", () => {
+  const items = [{ label: cvNames.count ? "Upload another list" : "Upload header list", run: () => $("cvNamesFile").click() }];
+  if (cvNames.count) items.push({ label: "Remove the list", tone: "danger", run: async () => {
+    const yes = await UI.confirm({ title: "Remove the header list?", tone: "danger", action: "Remove",
+      text: "Field names in a JSON will then only start with a small letter. The list can be uploaded again." });
+    if (yes) { cvShowNames(await POST("/api/fieldnames/clear")); cvRecheck(); }
+  } });
+  UI.menu($("btnCvNames"), cvNames.source || "Field names", items);
+});
+$("cvNamesFile").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  e.target.value = "";
+  const r = await apiUpload("/api/fieldnames", f);
+  if (!r.ok) return void setStatus(`Could not read ${f.name}: ${r.error}`);
+  cvShowNames(r);
+  setStatus(`${Number(r.count).toLocaleString()} field names loaded from ${f.name}`);
+  cvRecheck();
+});
+
+// ------------------------------------------------------------------ Cloud check
+// What the device reported to the cloud (the platform's raw-log export), read against a
+// signal definition and against what was on the bus. The server holds the check
+// (ucando/cloudcheck); this draws it.
+const CC_FIRST = { packets: "all", matrix: "ok", signals: "all", compare: "cloud" };
+const cc = { sum: null, tab: "findings", filter: { ...CC_FIRST }, q: "", mode: "values", mx: null,
+  packets: null, total: 0, sel: 0, detail: null, sigs: null, sigOpen: "", hist: null, cmp: null, turn: 0 };
+const ccNum = (n) => Number(n || 0).toLocaleString();
+const ccPct = (a, b) => (b ? `${a === b ? 100 : Math.min(99.9, Math.round(1000 * a / b) / 10)}%` : "—");
+const ccHex = (h) => (h || "").replace(/(..)(?=.)/g, "$1 ");
+const CC_FILTERS = {
+  packets: [["all", "All packets"], ["alert", "Alerts"], ["crc", "Wrong checksum"], ["problem", "Not readable"],
+    ["differ", "Bytes differ"], ["nocan", "No CAN data"], ["nofix", "No GPS fix"], ["late", "Late"],
+    ["gap", "After a pause"], ["history", "History"]],
+  matrix: [["ok", "Reported"], ["changing", "Changing"], ["all", "All in the definition"]],
+  signals: [["all", "All signals"], ["ok", "Reported"], ["none", "No data"], ["outside", "Outside the range"]],
+  compare: [["cloud", "At the cloud"], ["differs", "Different"], ["absent", "Not in the reference"],
+    ["unreported", "Not reported"], ["all", "All CAN IDs"]],
+};
+
+async function ccRefresh() { ccTake(await api("/api/cloud")); }
+function ccTake(r, keep) {
+  cc.sum = r;
+  cc.packets = cc.mx = cc.sigs = cc.cmp = cc.detail = cc.hist = null;
+  if (!keep) { cc.sel = 0; cc.sigOpen = ""; }
+  ccRender();
+}
+async function ccSend(path, files) {
+  const list = [...files];
+  let last = null, bad = "";
+  for (const [i, f] of list.entries()) {
+    $("ccStatus").textContent = list.length > 1 ? `Reading ${i + 1} of ${list.length}: ${f.name}` : `Reading ${f.name}`;
+    let r;
+    try { r = await apiUpload(path, f); } catch (e) { r = { ok: false, error: String(e) }; }
+    if (r.ok) last = r; else bad = `Could not read ${f.name}: ${r.error}`;
+  }
+  $("ccStatus").textContent = "";
+  if (last) ccTake(last);
+  if (bad) setStatus(bad, "bad");
+}
+for (const [btn, input, path] of [["btnCcLog", "ccLogFile", "/api/cloud/log"], ["btnCcDef", "ccDefFile", "/api/cloud/definition"]]) {
+  $(btn).addEventListener("click", () => $(input).click());
+  $(input).addEventListener("change", (e) => { const f = [...e.target.files]; e.target.value = ""; ccSend(path, f); });
+}
+$("ccRefFile").addEventListener("change", (e) => { const f = [...e.target.files]; e.target.value = ""; ccSend("/api/cloud/reference", f); });
+$("btnCcRef").addEventListener("click", async () => {
+  const r = await api("/api/cloud"), tx = r.replay || {};
+  const have = tx.recorded || tx.planned;
+  UI.menu($("btnCcRef"), "Reference log", [
+    { label: "Upload CAN logs", run: () => $("ccRefFile").click() },
+    { label: have ? `From TX replay · ${ccNum(have)} frames` : "From TX replay · nothing loaded", run: async () => {
+      if (!have) return void setStatus("TX replay has no log loaded");
+      $("ccStatus").textContent = "Reading TX replay";
+      const x = await POST("/api/cloud/reference/replay");
+      $("ccStatus").textContent = "";
+      if (x.ok) ccTake(x); else setStatus(x.error, "bad");
+    } },
+  ]);
+});
+$("btnCcClear").addEventListener("click", async () => {
+  cc.tab = "findings"; cc.q = ""; $("ccSearch").value = "";
+  cc.filter = { ...CC_FIRST };
+  ccTake(await POST("/api/cloud/clear"));
+});
+$("btnCcXlsx").addEventListener("click", () => {
+  const a = document.createElement("a"); a.href = "/api/cloud/xlsx"; a.download = ""; a.click();
+});
+$("ccFiles").addEventListener("click", async (e) => {
+  const b = e.target.closest(".btn-x"); if (!b) return;
+  ccTake(await POST("/api/cloud/remove", { what: b.dataset.what, name: b.dataset.name || "" }));
+});
+
+function ccGo(tab, filter) {
+  cc.tab = tab; cc.q = ""; $("ccSearch").value = "";
+  if (filter !== undefined && tab in cc.filter) cc.filter[tab] = filter || CC_FIRST[tab];
+  cc.packets = null; cc.sel = 0; cc.detail = null;
+  ccRender();
+}
+function ccRender() {
+  const s = cc.sum; if (!s) return;
+  const file = (what, label, f, fact) => `<span class="cc-file">${UI.ico("file")}<span class="cc-file-k">${label}</span>
+    <span class="cc-file-n" title="${UI.esc(f.name)}">${UI.esc(f.name)}</span><span class="ui-count">${fact}</span>
+    <button type="button" class="btn-x" data-what="${what}" data-name="${UI.esc(f.name)}" title="Remove" aria-label="Remove ${UI.esc(f.name)}">${UI.ico("x")}</button></span>`;
+  $("ccFiles").innerHTML = [
+    s.log ? file("log", "Cloud log", s.log, `${ccNum(s.log.packets)} packets`) : "",
+    s.definition ? file("definition", "Signals", s.definition, `${s.definition.signals} in ${s.definition.ids} IDs`) : "",
+    ...s.references.map((r) => file("reference", r.kind === "replay" ? "TX replay" : "Reference", r,
+      r.pct == null ? `${ccNum(r.frames)} frames` : `${r.pct}% match`)),
+  ].join("");
+  const any = s.log || s.definition || s.references.length;
+  $("btnCcClear").classList.toggle("hidden", !any);
+  $("btnCcXlsx").classList.toggle("hidden", !s.log);
+  $("ccBody").classList.toggle("hidden", !s.log);
+  $("ccEmpty").classList.toggle("hidden", !!s.log);
+  if (!s.log) return;
+
+  const t = s.tiles, tile = (tab, filter, k, v, sub, tone) =>
+    `<button type="button" class="card ${tone || ""}" data-tab="${tab}" data-filter="${filter}"><div class="card-k">${k}</div>
+      <div class="card-v">${v}</div><div class="card-s">${sub}</div></button>`;
+  const day = (x) => x.slice(0, 10), clock = (x) => x.slice(11, 16);
+  const when = !s.log.from ? "" : day(s.log.from) === day(s.log.to)
+    ? `${day(s.log.from)}, ${clock(s.log.from)} to ${clock(s.log.to)}` : `${day(s.log.from)} to ${day(s.log.to)}`;
+  $("ccTiles").innerHTML = [
+    tile("packets", "all", "Packets", ccNum(t.packets), when || "&nbsp;"),
+    tile("packets", t.crc === t.packets ? "all" : "crc", "Checksum right", ccPct(t.crc, t.packets), `${ccNum(t.crc)} of ${ccNum(t.packets)}`,
+      t.crc === t.packets ? "is-ok" : "is-bad"),
+    tile("matrix", "ok", "CAN frames", ccNum(t.frames), `${t.ids} CAN IDs`),
+    t.signals == null ? "" : tile("signals", t.signals < t.signals_total ? "none" : "all", "Signals reported",
+      ccPct(t.signals, t.signals_total), `${t.signals} of ${t.signals_total}`, t.signals < t.signals_total ? "is-bad" : "is-ok"),
+    t.compared == null ? "" : tile("compare", t.same < t.compared ? "differs" : "cloud", "Same as the bus",
+      ccPct(t.same, t.compared), `${ccNum(t.same)} of ${ccNum(t.compared)}`, t.same < t.compared ? "is-bad" : "is-ok"),
+  ].join("");
+
+  const open = s.findings.filter((f) => f.level === "bad" || f.level === "warn").length;
+  const tabs = [{ id: "findings", label: `Findings <span class="ui-count">${open}</span>` }, { id: "packets", label: "Packets" },
+    { id: "matrix", label: "Matrix" }, { id: "signals", label: "Signals" }, { id: "compare", label: "Compare" }];
+  segButtons($("ccTabs"), tabs, cc.tab, (id) => ccGo(id));
+  const two = cc.tab === "matrix" && !!s.definition;       // no definition, no values: bytes it is
+  $("ccMode").classList.toggle("hidden", !two);
+  if (two) segButtons($("ccMode"), [{ id: "values", label: "Values" }, { id: "bytes", label: "Bytes" }], cc.mode, (id) => {
+    cc.mode = id; cc.mx = null; ccRender();
+  });
+  let opts = CC_FILTERS[cc.tab];
+  const cur = cc.filter[cc.tab];
+  if (cc.tab === "matrix" && !s.definition) opts = opts.filter((o) => o[0] !== "all");
+  $("ccFilter").classList.toggle("hidden", !opts || (cc.tab === "signals" && !s.definition) || (cc.tab === "compare" && !s.references.length));
+  $("ccSearchBox").classList.toggle("hidden", !opts);
+  if (opts) {
+    const all = opts.some((o) => o[0] === cur) ? opts : [...opts, [cur, `Without 0x${cur.slice(3)}`]];
+    $("ccFilter").innerHTML = all.map(([v, l]) => `<option value="${UI.esc(v)}"${v === cur ? " selected" : ""}>${UI.esc(l)}</option>`).join("");
+  }
+  $("ccCount").textContent = "";
+  ({ findings: ccFindings, packets: ccPackets, matrix: ccMatrix, signals: ccSignals, compare: ccCompare })[cc.tab]();
+}
+$("ccTiles").addEventListener("click", (e) => {
+  const b = e.target.closest("button.card"); if (b) ccGo(b.dataset.tab, b.dataset.filter);
+});
+$("ccFilter").addEventListener("change", () => {
+  cc.filter[cc.tab] = $("ccFilter").value;
+  if (cc.tab !== "matrix") { cc.packets = null; cc.sel = 0; }      // there it picks columns, not packets
+  ccRender();
+});
+let ccSearchTimer = null;
+$("ccSearch").addEventListener("input", () => {
+  clearTimeout(ccSearchTimer);
+  ccSearchTimer = setTimeout(() => { cc.q = $("ccSearch").value.trim(); cc.packets = null; ccRender(); }, 200);
+});
+
+// ---- findings
+function ccFindings() {
+  const rows = cc.sum.findings.map((f, i) => `
+    <tr><td>${levelTag(f.level)}</td><td>${f.area}</td><td class="cell-wrap">${UI.esc(f.text)}</td>
+      <td class="row-actions">${f.view ? `<button type="button" class="btn-mini" data-i="${i}">Show</button>` : ""}</td></tr>`).join("");
+  $("ccPane").innerHTML = `<div class="panel"><div class="table-wrap"><table class="data-table">
+    <thead><tr><th>Result</th><th>Area</th><th>Finding</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+$("ccPane").addEventListener("click", (e) => {
+  const show = e.target.closest("button[data-i]");
+  if (show) { const f = cc.sum.findings[+show.dataset.i]; return void ccGo(f.view, f.filter); }
+  if (e.target.closest("[data-more]")) return void (cc.tab === "matrix" ? ccLoadMatrix : ccLoadPackets)(true);
+  const step = e.target.closest("[data-step]");
+  if (step) return void ccStep(+step.dataset.step);
+  if (e.target.closest("[data-close]")) { cc.sel = 0; cc.detail = null; return void ccShowPacket(); }
+  const copy = e.target.closest("[data-copy]");
+  if (copy) {
+    navigator.clipboard.writeText(cc.detail.raw).then(() => setStatus("Packet copied"), () => setStatus("Could not copy the packet"));
+    return;
+  }
+  if (String(window.getSelection())) return;              // a click that ends a selection is a copy
+  const pk = e.target.closest("tr[data-n]");
+  if (pk) return void ccOpenPacket(+pk.dataset.n);
+  const sig = e.target.closest("tr[data-sig]");
+  if (sig) ccOpenSignal(sig.dataset.sig);
+});
+
+// ---- packets: the list, and the open one beside it
+async function ccLoadPackets(more) {
+  const turn = ++cc.turn, at = more && cc.packets ? cc.packets.length : 0;
+  const r = await api(`/api/cloud/packets?filter=${encodeURIComponent(cc.filter.packets)}&q=${encodeURIComponent(cc.q)}&offset=${at}`);
+  if (turn !== cc.turn || cc.tab !== "packets") return;   // another filter was picked meanwhile
+  cc.packets = more ? [...(cc.packets || []), ...r.rows] : r.rows || [];
+  cc.total = r.total || 0;
+  ccPackets();
+}
+function ccPackets() {
+  if (!cc.packets) return void ccLoadPackets(false);
+  const wrap = $("ccPane").querySelector(".cc-list .table-wrap"), top = wrap ? wrap.scrollTop : 0;
+  const many = cc.sum.log.devices.length > 1, cmp = cc.sum.references.length > 0;
+  const rows = cc.packets.map((p) => `
+    <tr class="row-pick${p.n === cc.sel ? " sel" : ""}" data-n="${p.n}">
+      <td class="num mono">${p.number == null ? "" : String(p.number).padStart(6, "0")}</td><td class="mono">${UI.esc(p.time || p.sent)}</td>
+      ${many ? `<td class="mono">${UI.esc(p.imei)}</td>` : ""}
+      <td>${UI.esc(p.alert || p.type)}${p.history ? ' <span class="tag">History</span>' : ""}</td>
+      <td class="num">${p.can}</td><td class="num">${UI.esc(p.speed)}</td><td>${UI.esc(p.ignition)}</td><td class="num">${UI.esc(p.main_v)}</td>
+      <td>${p.problem ? `<span class="tag bad" title="${UI.esc(p.problem)}">Not readable</span>` : p.crc ? '<span class="tag ok">Right</span>' : '<span class="tag bad">Wrong</span>'}</td>
+      ${cmp ? `<td>${p.match == null ? "" : p.match ? '<span class="tag ok">Same</span>' : '<span class="tag bad">Different</span>'}</td>` : ""}</tr>`).join("");
+  const left = cc.total - cc.packets.length;
+  $("ccCount").textContent = `${ccNum(cc.total)} packet${cc.total === 1 ? "" : "s"}`;
+  $("ccPane").innerHTML = `<div class="cc-split${cc.detail ? " is-open" : ""}">
+    <div class="panel cc-list"><div class="table-wrap"><table class="data-table"><thead><tr>
+      <th class="num" data-tip="The packet's own running number, set by the device.">Number</th><th>Logged at</th>${many ? "<th>IMEI</th>" : ""}<th>Type</th>
+      <th class="num">CAN frames</th><th class="num">Speed</th><th>Ignition</th><th class="num">Supply (V)</th>
+      <th data-tip="CRC-8 over the packet, from $ to *.">Checksum</th>${cmp ? "<th>Bytes</th>" : ""}</tr></thead>
+      <tbody>${rows || '<tr class="empty-row"><td colspan="10">No packet matches.</td></tr>'}</tbody></table>
+      ${left > 0 ? `<div class="cc-more"><button type="button" class="btn-mini" data-more="1">Show ${ccNum(Math.min(200, left))} more</button></div>` : ""}</div></div>
+    ${cc.detail ? ccDetail(cc.detail) : ""}</div>`;
+  const now = $("ccPane").querySelector(".cc-list .table-wrap"); now.scrollTop = top;
+}
+async function ccOpenPacket(n) {
+  const r = await api(`/api/cloud/packet/${n}`);
+  if (!r.ok) return void setStatus(r.error, "bad");
+  const first = !cc.detail;
+  cc.sel = n; cc.detail = r.packet;
+  ccShowPacket();
+  const tr = $("ccPane").querySelector("tr.sel"); if (tr) tr.scrollIntoView({ block: "nearest" });
+  // On a narrow window the packet opens under the list: bring it into view.
+  const list = $("ccPane").querySelector(".cc-list"), box = list.nextElementSibling;
+  if (first && box && box.offsetTop > list.offsetTop) box.scrollIntoView({ block: "nearest" });
+}
+// The packets the open one is stepped through: those of the list, or of the matrix.
+const ccRows = () => (cc.tab === "matrix" ? cc.mx.rows : cc.packets);
+function ccShowPacket() { if (cc.tab === "matrix") ccMxPacket(); else ccPackets(); }
+function ccStep(d) {
+  const i = ccRows().findIndex((p) => p.n === cc.sel), next = ccRows()[i + d];
+  if (next) ccOpenPacket(next.n);
+}
+function ccDetail(p) {
+  const i = ccRows().findIndex((x) => x.n === p.n);
+  const state = { same: '<span class="tag ok">Same</span>', differs: '<span class="tag bad">Different</span>', absent: '<span class="tag warn">Not in the reference</span>' };
+  const frames = p.frames.map((f) => `<div class="cc-frame"><div class="cc-frame-h"><b>${f.id_hex}</b><span>${ccHex(f.data)}</span>${state[f.state] || ""}</div>
+    ${f.signals.length ? `<div class="cc-vals">${f.signals.map((s) => `<span class="${s.outside ? "is-out" : ""}"${s.title ? ` title="${UI.esc(s.title)}"` : ""}>${UI.esc(s.name)} <b>${UI.esc(s.value)}${s.unit ? " " + UI.esc(s.unit) : ""}</b></span>`).join("")}</div>` : ""}</div>`).join("");
+  return `<div class="panel"><div class="panel-head">
+      <span class="ph-t">Packet ${p.number == null ? p.n : String(p.number).padStart(6, "0")}</span>
+      <span class="ph-tools"><button type="button" class="btn-mini icon-only" data-step="-1" title="Previous packet" aria-label="Previous packet"${i <= 0 ? " disabled" : ""}>${UI.ico("chevron-up")}</button>
+        <button type="button" class="btn-mini icon-only" data-step="1" title="Next packet" aria-label="Next packet"${i < 0 || i >= ccRows().length - 1 ? " disabled" : ""}>${UI.ico("chevron-down")}</button>
+        <button type="button" class="btn-mini icon-only" data-close="1" title="Close" aria-label="Close">${UI.ico("x")}</button></span></div>
+    <div class="panel-body cc-detail">
+      ${p.crc ? "" : badLine(`The checksum is ${UI.esc(p.crc_given || "missing")}; the packet gives ${UI.esc(p.crc_calc)}.`)}
+      ${p.problem ? badLine(UI.esc(p.problem)) : ""}
+      <p class="sec-h">CAN data <span class="ui-count">${p.frames.length} frames</span></p>${frames || '<div class="muted-line">This packet carries no CAN data.</div>'}
+      ${p.can_errors.length ? badLine(`Not readable: ${p.can_errors.map(UI.esc).join(", ")}`) : ""}
+      <p class="sec-h sub-h">Packet</p>
+      <dl class="cc-facts"><div><dt>Logged at</dt><dd>${UI.esc(p.time)}</dd></div><div><dt>After sending</dt><dd>${p.delay == null ? "—" : p.delay + " s"}</dd></div>
+        ${p.fields.map((f) => `<div><dt>${f.label}</dt><dd>${UI.esc(f.value)}${f.unit ? " " + f.unit : ""}</dd></div>`).join("")}
+        <div><dt>Over the air</dt><dd>${UI.esc(p.ota || "—")}</dd></div><div><dt>Checksum</dt><dd>${UI.esc(p.crc_given)}</dd></div></dl>
+      <p class="sec-h sub-h">As received <button type="button" class="btn-mini btn-ico" data-copy="1">${UI.ico("copy")}<span>Copy</span></button></p>
+      <pre class="cc-raw">${UI.esc(p.raw)}</pre></div></div>`;
+}
+
+// ---- matrix: every packet's CAN data side by side
+async function ccLoadMatrix(more) {
+  const turn = ++cc.turn, at = more && cc.mx ? cc.mx.rows.length : 0;
+  const r = await api(`/api/cloud/matrix?mode=${cc.sum.definition ? cc.mode : "bytes"}&offset=${at}`);
+  if (turn !== cc.turn || cc.tab !== "matrix") return;
+  if (!r.ok) { $("ccPane").innerHTML = `<div class="ui-notice warn">${UI.ico("alert")}<span>${UI.esc(r.error)}</span></div>`; return; }
+  cc.mx = more && cc.mx ? { ...r, rows: [...cc.mx.rows, ...r.rows] } : r;
+  ccMatrix();
+}
+function ccMatrix() {
+  if (!cc.mx) return void ccLoadMatrix(false);
+  const mx = cc.mx, want = cc.filter.matrix, q = cc.q.toLowerCase(), byBytes = mx.mode === "bytes";
+  // The columns shown, each with its place in a row's cells.
+  let at = 0, all = 0, shown = 0;
+  const groups = [];
+  for (const g of mx.groups) {
+    const cols = [];
+    for (const c of g.cols) {
+      const i = at++, text = `${g.id_hex} ${c.name} ${c.title || ""} ${(c.signals || []).join(" ")}`.toLowerCase();
+      all++;
+      if ((want === "ok" && !g.samples) || (want === "changing" && !c.changing) || !text.includes(q)) continue;
+      cols.push({ ...c, i, span: byBytes ? c.size : 1 });
+    }
+    shown += cols.length;
+    if (cols.length) groups.push({ ...g, cols, span: cols.reduce((n, c) => n + c.span, 0) });
+  }
+  const many = cc.sum.log.devices.length > 1, what = byBytes ? "CAN ID" : "signal";
+  $("ccCount").textContent = `${ccNum(mx.total)} packet${mx.total === 1 ? "" : "s"} · ${shown === all ? all : `${shown} of ${all}`} ${what}${all === 1 ? "" : "s"}`;
+  const wrap = $("ccPane").querySelector(".cc-mx-wrap"), keep = wrap ? [wrap.scrollLeft, wrap.scrollTop] : [0, 0];
+  if (!groups.length) {
+    $("ccPane").innerHTML = `<div class="panel cc-short"><table class="data-table"><tbody><tr class="empty-row"><td>No ${what} matches.</td></tr></tbody></table></div>`;
+    return;
+  }
+  const cell = (c, v, first) => {
+    const g = first ? " g" : "";
+    if (c.bytes && byBytes) {
+      if (!v) return `<td class="none b${g}" colspan="${c.size}">—</td>`;
+      const b = v[0].match(/../g) || [];
+      let out = "";
+      for (let i = 0; i < c.size; i++) out += `<td class="b${i ? "" : g}${v[1].includes(i) ? " chg" : ""}">${b[i] || ""}</td>`;
+      return out;
+    }
+    if (!v) return `<td class="none${g}">—</td>`;
+    return `<td class="${c.bytes ? "hex" : ""}${g}${v[1] ? " chg" : ""}${v[2] ? " out" : ""}">${c.bytes ? ccHex(v[0]) : UI.esc(v[0])}</td>`;
+  };
+  const width = groups.reduce((n, g) => n + g.span, 0) + 1;
+  const rows = mx.rows.map((r) => `<tr class="row-pick${cc.detail && r.n === cc.sel ? " sel" : ""}" data-n="${r.n}">
+    <td class="mx-pin p1">${r.number == null ? "" : String(r.number).padStart(6, "0")}</td><td class="mx-pin p2">${UI.esc(r.time)}</td>${many ? `<td class="mx-pin p3">${UI.esc(r.imei)}</td>` : ""}${
+    r.cells ? groups.map((g) => g.cols.map((c, i) => cell(c, r.cells[c.i], !i)).join("")).join("") + '<td class="fill"></td>'
+      : `<td class="nocan g" colspan="${width}">No CAN data</td>`}</tr>`).join("");
+  const names = (g) => (g.cols[0].signals || []).join(", ");
+  const left = mx.total - mx.rows.length;
+  $("ccPane").innerHTML = `<div class="cc-split"><div class="panel cc-list"><div class="table-wrap cc-mx-wrap">
+    <table class="data-table cc-mx" style="--pins:${many ? 394 : 248}px"><thead><tr>
+      <th class="mx-pin p1" rowspan="2" data-tip="The packet's own running number, set by the device.">Number</th><th class="mx-pin p2" rowspan="2">Logged at</th>${many ? '<th class="mx-pin p3" rowspan="2">IMEI</th>' : ""}
+      ${groups.map((g) => `<th class="grp g" colspan="${g.span}"${names(g) ? ` title="${UI.esc(names(g))}"` : ""}><span>${g.id_hex}</span></th>`).join("")}<th class="fill"></th></tr>
+      <tr>${groups.map((g) => g.cols.map((c, i) => (byBytes
+        ? Array.from({ length: c.size }, (_, b) => `<th class="b${b ? "" : " g"}">${b}</th>`).join("")
+        : `<th class="${c.bytes ? "" : "num"}${i ? "" : " g"}"${c.title ? ` title="${UI.esc(c.title)}"` : ""}>${c.bytes ? "Bytes" : UI.esc(c.name)}${c.unit ? `<span class="unit">${UI.esc(c.unit)}</span>` : ""}</th>`)).join("")).join("")}<th class="fill"></th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    ${left > 0 ? `<div class="cc-more"><button type="button" class="btn-mini" data-more="1">Show ${ccNum(Math.min(200, left))} more</button></div>` : ""}</div></div></div>`;
+  const now = $("ccPane").querySelector(".cc-mx-wrap"); now.scrollLeft = keep[0]; now.scrollTop = keep[1];
+  if (cc.detail) ccMxPacket();
+}
+// Open, step or close a packet beside the matrix without drawing its cells again.
+function ccMxPacket() {
+  const split = $("ccPane").querySelector(".cc-split"); if (!split) return;
+  split.querySelectorAll(":scope > .panel:not(.cc-list)").forEach((p) => p.remove());
+  split.classList.toggle("is-open", !!cc.detail);
+  if (cc.detail) split.insertAdjacentHTML("beforeend", ccDetail(cc.detail));
+  split.querySelectorAll("tr[data-n]").forEach((tr) => tr.classList.toggle("sel", !!cc.detail && +tr.dataset.n === cc.sel));
+}
+
+// ---- signals: one row each, the open one with its history
+async function ccSignals() {
+  if (!cc.sum.definition) {
+    $("ccPane").innerHTML = '<div class="panel cc-short"><table class="data-table"><tbody><tr class="empty-row"><td>No signal definition yet.</td></tr></tbody></table></div>';
+    return;
+  }
+  if (!cc.sigs) {
+    cc.sigs = (await api("/api/cloud/signals")).rows;
+    if (cc.tab !== "signals") return;
+  }
+  const want = cc.filter.signals, q = cc.q.toLowerCase();
+  const list = cc.sigs.filter((r) => (want === "all" || (want === "ok" ? r.state !== "none" : r.state === want)) &&
+    (!q || `${r.name} ${r.title} ${r.id_hex}`.toLowerCase().includes(q)));
+  const tag = { ok: '<span class="tag ok">Reported</span>', none: '<span class="tag bad">No data</span>', outside: '<span class="tag warn">Outside the range</span>' };
+  const val = (r, v) => (r.samples ? UI.esc(v) : "—");
+  const rows = list.map((r) => {
+    const key = `${r.id}|${r.name}`, open = key === cc.sigOpen;
+    return `<tr class="${r.samples ? "row-pick" : ""}${open ? " sel" : ""}"${r.samples ? ` data-sig="${UI.esc(key)}"` : ""}>
+      <td class="mono">${r.id_hex}</td><td>${UI.esc(r.name)}</td><td class="cell-dim">${UI.esc(r.title)}</td>
+      <td class="num">${val(r, r.last)}</td><td class="cell-dim">${UI.esc(r.unit)}</td><td class="num">${val(r, r.min)}</td><td class="num">${val(r, r.max)}</td>
+      <td class="num">${val(r, ccNum(r.changes))}</td><td class="num">${ccNum(r.samples)}</td><td>${tag[r.state]}</td></tr>` +
+      (open && cc.hist ? `<tr class="cc-sig-open"><td colspan="10">${ccHistory(cc.hist)}</td></tr>` : "");
+  }).join("");
+  $("ccCount").textContent = `${list.length} signal${list.length === 1 ? "" : "s"}`;
+  const wrap = $("ccPane").querySelector(".table-wrap"), top = wrap ? wrap.scrollTop : 0;
+  $("ccPane").innerHTML = `<div class="panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>CAN ID</th><th>Field name</th>
+    <th data-tip="The platform's title for this field name, from the header list (Converter, Field names).">Title</th>
+    <th class="num">Last value</th><th>Unit</th><th class="num">Lowest</th><th class="num">Highest</th><th class="num">Changes</th><th class="num">Reports</th><th>Result</th></tr></thead>
+    <tbody>${rows || '<tr class="empty-row"><td colspan="10">No signal matches.</td></tr>'}</tbody></table></div></div>`;
+  $("ccPane").querySelector(".table-wrap").scrollTop = top;
+  ccDrawHistory();
+}
+async function ccOpenSignal(key) {
+  if (key === cc.sigOpen) { cc.sigOpen = ""; cc.hist = null; return void ccSignals(); }
+  const i = key.indexOf("|");
+  const r = await api(`/api/cloud/signal?id=${key.slice(0, i)}&name=${encodeURIComponent(key.slice(i + 1))}`);
+  if (!r.ok) return void setStatus(r.error, "bad");
+  cc.sigOpen = key; cc.hist = r;
+  await ccSignals();
+  const row = $("ccPane").querySelector(".cc-sig-open"); if (row) row.scrollIntoView({ block: "nearest" });
+}
+function ccHistory(h) {
+  const u = h.unit ? " " + UI.esc(h.unit) : "", steps = h.points.filter((p, i) => !i || p.text !== h.points[i - 1].text);
+  if (steps.length < 2) return `<span class="cell-dim">${UI.esc(h.points[0].text)}${u} in all ${ccNum(h.points.length)} reports.</span>`;
+  return `<div class="cc-hist"><div><canvas id="ccChart"></canvas><div id="ccChartRead" class="ui-count">&nbsp;</div></div>
+    <div class="cc-hist-list">${steps.slice(-300).reverse().map((p) => `<div><span>${UI.esc(p.time.slice(11) || p.number)}</span><b>${UI.esc(p.text)}${u}</b></div>`).join("")}</div></div>`;
+}
+// One signal over time, as steps: the device reports a value every few seconds, and
+// between two reports nothing is known — a slope would claim otherwise.
+function ccDrawHistory(at) {
+  const cv = $("ccChart"), h = cc.hist; if (!cv || !h) return;
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, ht = cv.clientHeight, pts = h.points;
+  cv.width = w * dpr; cv.height = ht * dpr;
+  const x = cv.getContext("2d"); x.scale(dpr, dpr); x.font = "11px Inter, sans-serif";
+  const v = pts.map((p) => p.v), lo = Math.min(...v), hi = Math.max(...v), t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const label = (n) => pts.find((p) => p.v === n).text;
+  const L = 12 + Math.max(x.measureText(label(lo)).width, x.measureText(label(hi)).width), R = w - 8, T = 10, B = ht - 22;
+  const px = (t) => L + (t1 > t0 ? (t - t0) / (t1 - t0) : 0) * (R - L), py = (n) => B - (hi > lo ? (n - lo) / (hi - lo) : .5) * (B - T);
+  x.strokeStyle = tok("--border"); x.lineWidth = 1;
+  for (const y of [T, B]) { x.beginPath(); x.moveTo(L, y + .5); x.lineTo(R, y + .5); x.stroke(); }
+  x.fillStyle = tok("--dim"); x.textAlign = "right"; x.textBaseline = "middle";
+  x.fillText(label(hi), L - 6, T); x.fillText(label(lo), L - 6, B);
+  x.textBaseline = "top"; x.textAlign = "left"; x.fillText(pts[0].time.slice(11), L, B + 7);
+  x.textAlign = "right"; x.fillText(pts[pts.length - 1].time.slice(11), R, B + 7);
+  x.strokeStyle = tok("--series-1"); x.lineWidth = 2; x.lineJoin = "round"; x.beginPath();
+  pts.forEach((p, i) => { if (i) x.lineTo(px(p.t), py(pts[i - 1].v)); x[i ? "lineTo" : "moveTo"](px(p.t), py(p.v)); });
+  x.stroke();
+  let show = null;
+  if (at !== undefined) {
+    show = pts.reduce((a, p) => (Math.abs(px(p.t) - at) < Math.abs(px(a.t) - at) ? p : a));
+    x.strokeStyle = tok("--muted"); x.lineWidth = 1; x.beginPath(); x.moveTo(px(show.t), T); x.lineTo(px(show.t), B); x.stroke();
+    x.fillStyle = tok("--series-1"); x.beginPath(); x.arc(px(show.t), py(show.v), 4, 0, 7); x.fill();
+  }
+  $("ccChartRead").textContent = show ? `${show.time.slice(11)} · ${show.text}${h.unit ? " " + h.unit : ""} · packet ${show.number ?? show.n}` : " ";
+  if (!cv._on) {
+    cv._on = true;
+    cv.addEventListener("pointermove", (e) => ccDrawHistory(e.offsetX));
+    cv.addEventListener("pointerleave", () => ccDrawHistory());
+  }
+}
+UI.onTheme(() => ccDrawHistory());
+window.addEventListener("resize", () => ccDrawHistory());
+
+// ---- compare: per CAN ID, then every frame that is not on the bus
+async function ccCompare() {
+  if (!cc.sum.references.length) {
+    $("ccPane").innerHTML = '<div class="panel cc-short"><table class="data-table"><tbody><tr class="empty-row"><td>No reference log yet.</td></tr></tbody></table></div>';
+    return;
+  }
+  if (!cc.cmp) {
+    cc.cmp = await api("/api/cloud/compare");
+    if (cc.tab !== "compare") return;
+  }
+  const want = cc.filter.compare, q = cc.q.toLowerCase().replace(/^0x/, "");
+  const ids = cc.cmp.ids.filter((r) => (want === "all" || (want === "cloud" ? r.state !== "unreported" : r.state === want)) &&
+    (!q || `${r.id_hex} ${r.signals.join(" ")}`.toLowerCase().includes(q)));
+  const tag = { same: '<span class="tag ok">Same</span>', differs: '<span class="tag bad">Different</span>',
+    absent: '<span class="tag warn">Not in the reference</span>', unreported: '<span class="tag">Not reported</span>' };
+  const diffs = cc.cmp.rows.filter((r) => !q || `${r.id_hex} ${r.cloud} ${r.signals.map((s) => s.name).join(" ")}`.toLowerCase().includes(q));
+  const bytes = (h, at) => `<span class="cc-bytes">${(h.match(/../g) || []).map((b, i) => (at.includes(i) ? `<span class="is-diff">${b}</span>` : b)).join(" ")}</span>`;
+  $("ccCount").textContent = `${ids.length} CAN ID${ids.length === 1 ? "" : "s"}`;
+  $("ccPane").innerHTML = `<div class="panel"><div class="panel-head"><span class="ph-t" data-tip="Each frame the device reported, looked up in the reference log. A frame shorter than 8 bytes is compared filled up with zeros, as the device sends it.">By CAN ID</span></div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>CAN ID</th><th class="num">At the cloud</th>
+      <th class="num">Same</th><th class="num">Different</th><th class="num">On the bus</th><th>Result</th><th>Signals</th></tr></thead><tbody>${ids.map((r) => `
+      <tr><td class="mono">${r.id_hex}</td><td class="num">${ccNum(r.frames)}</td><td class="num">${ccNum(r.same)}</td><td class="num">${ccNum(r.differ)}</td>
+        <td class="num">${ccNum(r.sent)}</td><td>${tag[r.state]}</td><td class="cell-wrap cell-dim">${r.signals.map(UI.esc).join(", ")}</td></tr>`).join("") ||
+      '<tr class="empty-row"><td colspan="7">No CAN ID matches.</td></tr>'}</tbody></table></div></div>` +
+    (!cc.cmp.rows.length ? "" : `<div class="panel"><div class="panel-head"><span class="ph-t" data-tip="The reported bytes beside the closest ones on the bus for that CAN ID. One or two changed bits point to corruption; many to another recording.">Frames not on the bus <span class="ui-count">${
+      cc.cmp.differ > cc.cmp.rows.length ? `first ${ccNum(cc.cmp.rows.length)} of ${ccNum(cc.cmp.differ)}` : ccNum(cc.cmp.differ)}</span></span></div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th class="num">Number</th><th>Logged at</th><th>CAN ID</th><th>At the cloud</th><th>Closest on the bus</th><th>Signals that differ</th></tr></thead>
+      <tbody>${diffs.map((r) => `<tr><td class="num mono">${r.number == null ? "" : String(r.number).padStart(6, "0")}</td><td class="mono">${r.time}</td><td class="mono">${r.id_hex}</td>
+        <td>${bytes(r.cloud, r.bytes)}</td><td>${bytes(r.bus, r.bytes)}</td><td class="cell-wrap">${r.signals.map((s) => `${UI.esc(s.name)} <b>${UI.esc(s.cloud)}</b> at the cloud, <b>${UI.esc(s.bus)}</b> on the bus`).join("; ")}</td></tr>`).join("") ||
+      '<tr class="empty-row"><td colspan="6">No frame matches.</td></tr>'}</tbody></table></div></div>`);
+}
 
 // -------------------------------------------------------------- DBC Builder
 let dbcModel = { messages: [] };
@@ -3062,7 +3887,10 @@ let sigLiveMaxT = 0;
 // Per-signal statistics + staleness model, rebuilt whenever the data source
 // changes. Keyed by "MSG.SIGNAL" — see sigBuildMeta().
 let sigMeta = {};
-let sigViewMode = "table";           // "table" | "chart" — table is the default
+// "tiles" | "bytes" (TX replay's views: every signal, nothing to tick) | "table" | "chart".
+const SIG_MODES = ["tiles", "bytes", "table", "chart"];
+let sigViewMode = SIG_MODES.includes(UI.store.get("sig.mode", "")) ? UI.store.get("sig.mode", "") : "tiles";
+const sigWired = () => sigViewMode === "tiles" || sigViewMode === "bytes";
 // Playback transport — purely client-side windowing over the already-decoded
 // sigLogSeries; no network calls while scrubbing/playing.
 let sigPlaybackT = 0;                 // current playhead, seconds relative to log start
@@ -3087,11 +3915,12 @@ const SIG_RAW_ROWS = 4000;            // rows built before the changes-only filt
 const SIG_FULL_SCALE = [255, 4095, 65535, 16777215, 4294967295];   // unscaled-signal tells
 
 function sigResetLogMode() {
+  if (sigLogSeries) POST("/api/signals/log/close");
+  sigWire.reset();
   sigLogSeries = null; sigLogName = ""; sigLogCoverage = null;
   sigPlaying = false;
   sigZoomExp = 0;
   sigMeta = {};
-  sigTilePrev = {};
   if (sigPlayRAF) { cancelAnimationFrame(sigPlayRAF); sigPlayRAF = null; }
   $("btnPbPlay").innerHTML = ICONS.play;
   $("btnSigLogBack").classList.add("hidden");
@@ -3139,7 +3968,7 @@ function sigBuildMeta(series) {
       period, staleAfter: period > 0 ? period * SIG_STALE_FACTOR : 1,
       min: mn, max: mx, distinct: distinct.size, count: pts.length, decimals,
       first: pts[0][0], last: pts[pts.length - 1][0],
-      unit: d.unit || "",
+      unit: d.unit || "", words: d.choices && d.choices.length ? new Map(d.choices) : null,
       dbcMin: d.minimum == null ? null : d.minimum,
       dbcMax: d.maximum == null ? null : d.maximum,
     };
@@ -3152,6 +3981,10 @@ function sigBuildMeta(series) {
   sigBaseGrid = Math.round(Math.max(0.01, isFinite(minPeriod) ? minPeriod : 0.1) * 10000) / 10000;
   return meta;
 }
+
+// A value as it reads: its word where the DBC has one (Closed, Open), else the number.
+const sigWord = (m, v) => (m && m.words ? m.words.get(v) : undefined);
+const sigText = (m, v) => sigWord(m, v) ?? v.toFixed((m && m.decimals) ?? 2);
 
 // Index of the last sample at or before t, or -1 if the signal hasn't started.
 function sigIndexAt(pts, t) {
@@ -3183,11 +4016,41 @@ $("btnSigUseBuilder").addEventListener("click", async () => { sigResetLogMode();
 $("btnSigImport").addEventListener("click", () => $("sigDbcFile").click());
 $("sigDbcFile").addEventListener("change", async (e) => { const f = e.target.files[0]; if (f) { sigResetLogMode(); sigClearSelection(); await apiUpload("/api/signals/import", f); refreshSigList(); } });
 $("btnSigClear").addEventListener("click", () => { sigClearSelection(); POST("/api/signals/clear"); });
+// The same two views as TX replay, fed by the bus - or, in a log, by its frames at the playhead.
+const sigWire = wireView({
+  p: "sv", path: "/api/signals/live", key: (m, s) => `${m.name}.${s.name}`,
+  args: () => (sigLogSeries ? `t=${sigPlaybackT.toFixed(4)}` : ""),
+  upload: () => $("sigDbcFile").click(),
+  mode: () => sigViewMode, setMode: (id) => sigSetViewMode(id),
+  say: {
+    ids: "IDs on the bus", none: "No CAN frames received yet.", nonePinned: "None of the pinned signals is on the bus yet.",
+    needDef: "Upload a DBC to see each signal on the bus as a tile.", upload: "Upload .dbc",
+    stopped: "Not seen", once: "seen once",
+    pin: "Pin it: pinned signals show first, in the order you pin them, in every view.",
+    decode: "What these bytes say by the loaded DBC. Click a signal to highlight its bits.",
+  },
+  status(live) {
+    $("svStatus").textContent = !live.unique_ids ? "" : `${live.frames.toLocaleString()} frames · ${live.unique_ids} IDs` +
+      (sigLogSeries ? ` · at ${sigPlaybackT.toFixed(2)} s of the log` : live.connected ? "" : " · bus disconnected");
+  },
+  // One set of pins for every view of this DBC.
+  onPins(pins) {
+    sigPinned.clear(); pins.forEach((k) => { sigPinned.add(k); });
+    renderSigCheckboxes();
+  },
+});
+let sigWireBusy = false;
+async function sigPollWire() {
+  if (sigWireBusy) return;             // scrubbing asks faster than the answer comes; the tick catches up
+  sigWireBusy = true;
+  try { await sigWire.poll(); } finally { sigWireBusy = false; }
+}
 let sigAllSignals = [];   // cached from the last /api/signals fetch — lets Select all/None re-render without a round-trip
 async function refreshSigList() {
   const info = await api("/api/signals");
   $("sigStatus").textContent = info.loaded ? `${info.signals.length} signals · ${info.messages} messages` : "No DBC loaded";
   sigAllSignals = info.signals || [];
+  sigWire.define(info.dbc ? String(info.dbc).split(/[\\/]/).pop() : null);
   sigRebuildColorIndex();
   sigApplyPlaybackGating();      // owns the Computed & alarms panel's visibility
   renderSigCheckboxes();
@@ -3230,7 +4093,9 @@ function sigOrderedKeys() {
   return sel.filter((k) => sigPinned.has(k)).concat(sel.filter((k) => !sigPinned.has(k)));
 }
 window.togglePin = (key) => {
-  sigPinned.has(key) ? sigPinned.delete(key) : sigPinned.add(key);
+  const pins = sigWire.pins(), i = pins.indexOf(key);
+  if (i >= 0) pins.splice(i, 1); else pins.push(key);
+  sigWire.setPins(pins);
   sigSelected.add(key);            // pinning something implies wanting to see it
   renderSigCheckboxes();
   sigSelectionChanged();
@@ -3257,8 +4122,9 @@ function renderChartShells() {
 const cssId = (k) => k.replace(/[^a-zA-Z0-9]/g, "_");
 
 async function pollSignals() {
+  if (!sigLogSeries) pollDerived();   // alarms/computed are live-only — not evaluated during log playback
+  if (sigWired()) return void sigPollWire();
   if (!sigLogSeries) {
-    pollDerived();     // alarms/computed are live-only — not evaluated during log playback
     if (!sigSelected.size) { sigRenderData(true); return; }
     const res = await api("/api/signals/series?keys=" + encodeURIComponent([...sigSelected].join(",")));
     sigLiveSeries = res.series || {};
@@ -3281,54 +4147,9 @@ function sigRenderData(force) {
   const now = performance.now();
   if (!force && now - sigLastRender < 80) return;
   sigLastRender = now;
-  if (sigViewMode === "table") renderSigTable();
-  else if (sigViewMode === "tiles") renderSigTiles();
+  if (sigWired()) sigPollWire();
+  else if (sigViewMode === "table") renderSigTable();
   else renderSigCharts();
-}
-
-// ----- tiles ---------------------------------------------------------------
-// A stat tile per signal: name on top, the value at the playhead as the hero,
-// min/max over the whole log underneath. Carries the same four states as the
-// table (fresh / held / not-seen / out-of-range) so both views read alike.
-let sigTilePrev = {};
-function renderSigTiles() {
-  const host = $("sigTiles"), keys = sigOrderedKeys();
-  if (!keys.length) {
-    host.innerHTML = `<div class="muted-line">No signals selected.</div>`;
-    $("sigTileHint").textContent = "";
-    return;
-  }
-  const series = sigActiveSeries();
-  const [, t1] = sigWindowBounds();
-  const at = sigAnchorT(t1);
-  let held = 0, oor = 0;
-  host.innerHTML = `<div class="tile-grid">${keys.map((k) => {
-    const m = sigMeta[k] || {}, pts = series[k] || [];
-    const idx = sigIndexAt(pts, at);
-    const swatch = `<span class="sig-swatch" style="background:${sigColorOf(k)}"></span>`;
-    const name = `<div class="sig-tile-name">${swatch}<span title="${escAttr(k)}">${escAttr(k)}</span>` +
-      `${sigPinned.has(k) ? `<span class="pin on pin-end">${UI.ico("star")}</span>` : ""}</div>`;
-    if (idx < 0) {
-      return `<div class="sig-tile unseen">${name}<div class="sig-tile-val">not seen yet</div>
-        <div class="sig-tile-foot"><span>—</span><span>—</span></div></div>`;
-    }
-    const v = pts[idx][1], dec = m.decimals ?? 2;
-    const stale = (at - pts[idx][0]) > (m.staleAfter || 1);
-    const bad = (m.dbcMin != null && v < m.dbcMin) || (m.dbcMax != null && v > m.dbcMax);
-    const changed = sigTilePrev[k] !== undefined && sigTilePrev[k] !== v;
-    sigTilePrev[k] = v;
-    if (stale) held++;
-    if (bad) oor++;
-    const cls = ["sig-tile", stale ? "held" : "", bad ? "oor" : "", changed && !stale ? "changed" : ""].filter(Boolean).join(" ");
-    const tip = stale ? ' title="held — this message stopped arriving"' : (bad ? ' title="outside the range this DBC declares"' : "");
-    return `<div class="${cls}"${tip}>${name}
-      <div class="sig-tile-val">${v.toFixed(dec)}${m.unit ? `<span class="u">${escAttr(m.unit)}</span>` : ""}</div>
-      <div class="sig-tile-foot"><span>min ${m.min.toFixed(dec)}</span><span>max ${m.max.toFixed(dec)}</span></div></div>`;
-  }).join("")}</div>`;
-  $("sigTileHint").innerHTML = `<span class="sig-legend"><span>${keys.length} signals</span>` +
-    (held ? `<span style="opacity:.6">${held} held</span>` : "") +
-    (oor ? `<span class="sum-bad">${oor} outside DBC range</span>` : "") +
-    `<span>at t=${at.toFixed(2)}s</span></span>`;
 }
 
 function renderSigCharts() {
@@ -3419,10 +4240,10 @@ function renderSigTable() {
     const isHead = Math.abs(r.t - anchor) < grid / 2;
     const tds = r.cells.map((c, ci) => {
       if (c.s === "none") return `<td class="c-none" title="not seen yet in this log">—</td>`;
-      const dec = (sigMeta[keys[ci]] || {}).decimals ?? 2;
-      if (c.ch) return `<td class="c-changed">${c.v.toFixed(dec)}</td>`;
-      if (c.s === "stale") return `<td class="c-stale" title="held — this message stopped arriving">${c.v.toFixed(dec)}</td>`;
-      return `<td>${c.v.toFixed(dec)}</td>`;
+      const text = UI.esc(sigText(sigMeta[keys[ci]], c.v));
+      if (c.ch) return `<td class="c-changed">${text}</td>`;
+      if (c.s === "stale") return `<td class="c-stale" title="held — this message stopped arriving">${text}</td>`;
+      return `<td>${text}</td>`;
     }).join("");
     return `<tr class="${isHead ? "row-head" : ""}" data-t="${r.t}"><td class="t-col">${r.t.toFixed(3)}</td>${tds}</tr>`;
   }).join("");
@@ -3514,8 +4335,8 @@ function sigSummaryRows() {
 }
 function renderSigSummary() {
   const rows = sigSummaryRows();
-  if (!rows.length) { $("sigSummaryPanel").hidden = true; return; }
-  $("sigSummaryPanel").hidden = false;
+  $("sigSummaryPanel").hidden = sigWired() || !sigLogSeries || !rows.length;
+  if (!rows.length) return;
   const bad = rows.filter((r) => r.bad).length, con = rows.filter((r) => r.constant).length;
   $("sigSummaryFlags").innerHTML =
     (bad ? `<span class="sum-bad">${bad} outside DBC range</span> · ` : "") +
@@ -3545,12 +4366,19 @@ $("btnSigSummaryToggle").addEventListener("click", () => {
 // ----- Table / Tiles / Chart toggle ----------------------------------------
 function sigSetViewMode(mode) {
   sigViewMode = mode;
+  UI.store.set("sig.mode", mode);
   document.querySelectorAll("#sigViewToggle .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
   $("sigChartPanel").hidden = mode !== "chart";
   $("sigTablePanel").hidden = mode !== "table";
-  $("sigTilePanel").hidden = mode !== "tiles";
+  $("sigWirePanel").hidden = !sigWired();
+  $("svTitle").textContent = mode === "bytes" ? "Bytes" : "Tiles";
+  // Tiles and Bytes show everything there is: the list to tick belongs to the other two.
+  $("sigGrid").classList.toggle("sig-wired", sigWired());
+  $("btnSigFold").classList.toggle("hidden", sigWired());
   if (mode === "chart") renderChartShells();
-  if (mode === "tiles") sigTilePrev = {};      // no phantom "changed" borders on entry
+  if (sigWired()) sigWire.apply();
+  sigApplyPlaybackGating();
+  renderSigSummary();
   sigAutoScroll = true;
   sigUpdatePlaybackLabel();
   sigRenderData(true);
@@ -3580,9 +4408,10 @@ $("sigFilter").addEventListener("input", renderSigCheckboxes);
 // Computed channels and alarms are evaluated on the live tap only, and they
 // reference signal keys that don't exist without a DBC — in either case the
 // panel is dead weight, so it's removed rather than shown inert. Two callers
-// (DBC load, playback enter/exit) share this one rule.
+// (DBC load, playback enter/exit) share this one rule. Like the summary they belong to
+// Table and Chart: Tiles and Bytes give the room to the frames (an alarm still shows above).
 function sigApplyPlaybackGating() {
-  $("sigCompAlarmPanel").hidden = !!sigLogSeries || !sigAllSignals.length;
+  $("sigCompAlarmPanel").hidden = sigWired() || !!sigLogSeries || !sigAllSignals.length;
 }
 
 function sigRenderCoverage(unknownFrames, errorFrames) {
@@ -3767,8 +4596,9 @@ $("sigTableWrap").addEventListener("click", (e) => {
 // (same selection, same interval, same changes-only filter).
 const SIG_EXPORT_MAX = 50000;
 function sigExportPayload() {
-  const keys = sigOrderedKeys();
-  if (!keys.length) { setStatus("Select at least one signal to export."); return null; }
+  // Tiles and Bytes have nothing to tick: with no signal picked, the file has them all.
+  const keys = sigSelected.size ? sigOrderedKeys() : Object.keys(sigActiveSeries());
+  if (!keys.length) { setStatus("Nothing decoded to download yet."); return null; }
   const whole = $("sigExportScope").value === "all";
   let t0, t1, grid;
   if (whole) {
@@ -3814,7 +4644,7 @@ $("btnSigExportCsv").addEventListener("click", () => {
   p.summary.forEach((s) => L.push([s.key, s.state, s.min, s.max, s.range, s.distinct, s.unit, s.period_ms ?? "", s.samples, s.dbc_min ?? "", s.dbc_max ?? "", s.notes].map(csvCell).join(",")));
   L.push("", "DATA");
   L.push(["t (s)", ...p.columns.map((c) => c.unit ? `${c.key} (${c.unit})` : c.key)].map(csvCell).join(","));
-  p.rows.forEach((r) => L.push([r.t.toFixed(3), ...r.cells.map((c, i) => c.s === "none" ? "" : c.v.toFixed(p.columns[i].decimals))].join(",")));
+  p.rows.forEach((r) => L.push([r.t.toFixed(3), ...r.cells.map((c, i) => c.s === "none" ? "" : csvCell(sigText(sigMeta[p.keys[i]], c.v)))].join(",")));
   sigDownload(new Blob([L.join("\n")], { type: "text/csv;charset=utf-8" }), "csv");
   setStatus(`Exported ${p.rows.length} rows x ${p.keys.length} signals to CSV${p.clipped ? ` (truncated, ${p.clipped} rows dropped)` : ""}`);
 });
@@ -3826,7 +4656,7 @@ $("btnSigExportXlsx").addEventListener("click", async () => {
     body: JSON.stringify({
       source: p.source, interval_ms: +(p.grid * 1000).toFixed(3), truncated: p.clipped,
       columns: p.columns, summary: p.summary,
-      rows: p.rows.map((r) => ({ t: +r.t.toFixed(3), cells: r.cells.map((c) => c.s === "none" ? null : { v: c.v, s: c.s, ch: !!c.ch }) })),
+      rows: p.rows.map((r) => ({ t: +r.t.toFixed(3), cells: r.cells.map((c, i) => c.s === "none" ? null : { v: sigWord(sigMeta[p.keys[i]], c.v) ?? c.v, s: c.s, ch: !!c.ch }) })),
     }),
   });
   if (!res.ok) {
@@ -4366,6 +5196,7 @@ window.quickConnectVirtual = async () => {
   setStatus(r && r.ok !== false ? "Virtual bus connected — streaming demo frames" : "Could not start virtual bus");
 };
 window.cvUploadClick = () => $("btnCvUpload").click();
+window.ccUploadClick = () => $("btnCcLog").click();
 
 emptyHero("dashEmpty", {
   title: "Waiting for live frames",
@@ -4384,6 +5215,12 @@ emptyHero("cvEmpty", {
   sub: "DBC, Signature JSON, CSV or a CanPlus vehicle library.",
   cards: [{ icon: ICONS.upload, title: "Upload file", onclick: "cvUploadClick()", primary: true,
     tip: "The format is detected from the file. Edit fields, pick signals, then download in any format." }],
+});
+emptyHero("ccEmpty", {
+  title: "No cloud log open",
+  sub: "The platform's raw log export, as CSV.",
+  cards: [{ icon: ICONS.upload, title: "Upload cloud log", onclick: "ccUploadClick()", primary: true,
+    tip: "Every packet is read and checked. Add a signal definition to see values, and a reference log to compare the bytes." }],
 });
 emptyHero("dtcEmpty", {
   title: "No trouble codes",

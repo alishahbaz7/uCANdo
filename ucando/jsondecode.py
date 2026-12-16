@@ -18,7 +18,9 @@ Bit/byte convention — **validated against the Ziptron DBC** (see
   sequential (bit 0 = byte0's LSB) and the value is read LSB-first;
 * a signal occupies ``size`` consecutive bits from ``startingBit``;
 * ``signed == 1`` → two's complement over ``size`` bits;
-* physical = ``raw * multiplier + offset``;
+* physical = ``raw * multiplier - offset``: the offset is written **without a sign**
+  and subtracted (a temperature carries ``40``, a pack current ``1000``). Files that
+  wrote ``-40`` mean the same, so the sign is ignored - :func:`physical_offset`;
 * the JSON carries **no DLC**, so the frame length is synthesised as
   ``max(8, ceil(max_end/8))``. A payload shorter than that is padded on the
   **right** — see :func:`decode_frame`.
@@ -79,6 +81,11 @@ def parse_frame_id(key, base: int) -> int:
             f"{'hex' if base == 16 else 'decimal'} number") from None
 
 
+def physical_offset(offset) -> float:
+    """The JSON's offset as the number to **add** to ``raw * multiplier``."""
+    return -abs(float(offset or 0)) or 0.0
+
+
 _REQUIRED_SIGNAL_KEYS = ("fieldName", "startingBit", "size")
 
 
@@ -135,7 +142,7 @@ def load_signature(text: str) -> dict:
                 "big_endian": int(s.get("reverse", 0)) == 0,
                 "signed": bool(int(s.get("signed", 0))),
                 "multiplier": float(s.get("multiplier", 1) or 1),
-                "offset": float(s.get("offset", 0)),
+                "offset": physical_offset(s.get("offset", 0)),
             })
         # No DLC in the JSON: size the frame to hold every signal, at least 8
         # bytes, capped at the CAN-FD max of 64. (A few EV battery/range

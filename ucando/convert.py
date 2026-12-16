@@ -17,9 +17,15 @@ Canonical model (one dict)::
              "is_signed", "scale", "offset", "min", "max", "unit",
              "value_table"({int:str}|None), "comment", "ev_data"(0/1)} ]} ]}
 
-``start_bit`` is **Intel / LSB-first sequential** (bit 0 = byte0 LSB) - the same
-convention as the JSON and CSV, validated last session. Only the **DBC** boundary
-converts to/from cantools' own bit numbering; JSON and CSV use it directly.
+``start_bit`` is the JSON's own: MSB-first sequential for big-endian signals (bit 0 =
+byte0 MSB), LSB-first sequential for little-endian ones. Only the **DBC** boundary
+converts to/from cantools' bit numbering; JSON and CSV use it directly.
+
+``offset`` is the one a DBC means - added to ``raw x scale``, so a temperature is
+``-40``. The **JSON boundary** converts: a Signature JSON states the offset without a
+sign and the cloud subtracts it (``jsondecode.physical_offset``). Field names on the
+way out follow ``fieldnames``: the platform's header where there is one, else a small
+first letter and no spaces.
 
 Lossy directions are reported, never silent: →JSON drops message names, DLC,
 min/max, units, value tables and comments (the format has nowhere to put them).
@@ -35,7 +41,7 @@ import cantools
 from cantools.database.can import Database, Message, Signal
 from cantools.database.conversion import BaseConversion
 
-from . import canplus, jsondecode
+from . import canplus, fieldnames, jsondecode
 
 CSV_HEADER = [
     "message_name", "CAN ID (HEX)", "CAN ID (Dec)", "is_extended", "dlc",
@@ -243,8 +249,7 @@ def json_to_model(text: str):
     if base == 16:
         warnings.append("CAN ID keys read as hexadecimal (e.g. "
                         f"{next(iter(data), '')!s} = "
-                        f"{jsondecode.parse_frame_id(next(iter(data), '0'), 16)} decimal). "
-                        "JSON export writes decimal keys.")
+                        f"{jsondecode.parse_frame_id(next(iter(data), '0'), 16)} decimal).")
     for id_str, sig_list in data.items():
         frame_id = jsondecode.parse_frame_id(id_str, base)
         sigs, max_end = [], 0
@@ -256,7 +261,8 @@ def json_to_model(text: str):
                 "name": str(s["fieldName"]), "start_bit": start, "length": size,
                 "byte_order": "big_endian" if int(s.get("reverse", 0)) == 0 else "little_endian",
                 "is_signed": bool(int(s.get("signed", 0))),
-                "scale": _num(s.get("multiplier", 1) or 1), "offset": _num(s.get("offset", 0)),
+                "scale": _num(s.get("multiplier", 1) or 1),
+                "offset": _num(jsondecode.physical_offset(s.get("offset", 0))),
                 "min": None, "max": None, "unit": "", "value_table": None,
                 "comment": "", "ev_data": int(s.get("evData", 0)),
             })
@@ -331,12 +337,19 @@ def _dedupe_signal_names(model) -> tuple[dict, list]:
     return renames, notes
 
 
-def model_to_json(model):
-    out, dropped, dlc_lost = {}, set(), []
+def json_text(data) -> str:
+    """The layout signature files are written in: four spaces, one field a line."""
+    return json.dumps(data, indent=4, ensure_ascii=False)
+
+
+def model_to_json(model, headers=None):
+    """``(text, warnings)``. ``headers`` is the platform's ``fieldnames.HeaderList``."""
+    out, dropped, dlc_lost, added = {}, set(), [], []
     # Key base follows the source (hex for DBC/CSV, as-read for JSON) so a 0x120
     # message is not renumbered into "288" on the way out.
     base = model.get("id_base", 10)
     renames, rename_notes = _dedupe_signal_names(model)
+    names, changes = fieldnames.json_names(model, headers, renames)
     for m in model["messages"]:
         if not m["name"].startswith("MSG_"):
             dropped.add("message names")
@@ -350,12 +363,15 @@ def model_to_json(model):
                 dropped.add("value tables")
             if s.get("comment"):
                 dropped.add("comments")
+            offset = _num(s.get("offset", 0) or 0)
+            if offset > 0:
+                added.append(f"0x{m['frame_id']:X} {s['name']} (+{offset})")
             arr.append({
-                "fieldName": renames.get((m["frame_id"], s["name"]), s["name"]),
+                "fieldName": names[(m["frame_id"], s["name"])],
                 "reverse": 0 if s["byte_order"] == "big_endian" else 1,
                 "startingBit": s["start_bit"], "size": s["length"],
                 "evData": int(s.get("ev_data") or 0),
-                "multiplier": _num(s.get("scale", 1)), "offset": _num(s.get("offset", 0)),
+                "multiplier": _num(s.get("scale", 1)), "offset": abs(offset),
                 "signed": int(bool(s.get("is_signed"))),
             })
         out[json_id_key(m["frame_id"], base)] = arr
@@ -373,10 +389,17 @@ def model_to_json(model):
         shown = ", ".join(dlc_lost[:8]) + (f", +{len(dlc_lost) - 8} more" if len(dlc_lost) > 8 else "")
         warnings.append("JSON has no DLC field - these messages will read back as 8 "
                         "bytes: " + shown + ".")
+    if added:
+        warnings.append("The cloud subtracts the JSON offset, so an offset that is added "
+                        "cannot be written - these will read wrong: " + ", ".join(added) + ".")
+    by_rule = [f"{old} -> {new}" for fid, old, new, _ in changes
+               if renames.get((fid, old)) is None]
+    if by_rule:
+        warnings.append("Field names written as the platform has them: " + ", ".join(by_rule) + ".")
     if rename_notes:
         warnings.append("Duplicate signal names qualified by their message (JSON keys "
                         "on fieldName): " + "; ".join(rename_notes) + ".")
-    return json.dumps(out, indent=2), warnings
+    return json_text(out), warnings
 
 
 # --------------------------------------------------------------------------- #
@@ -503,19 +526,24 @@ def parse(text: str, from_fmt: str | None = None, filename: str = ""):
     return {"model": model, "from": from_fmt, "warnings": warnings, "summary": summary}
 
 
-def serialize(model, to_fmt: str):
-    """Serialize a (possibly edited/filtered) canonical model to ``to_fmt``."""
+def serialize(model, to_fmt: str, headers=None):
+    """Serialize a (possibly edited/filtered) canonical model to ``to_fmt``.
+
+    ``headers`` (``fieldnames.HeaderList``) names the signals of a JSON; the other
+    formats keep the names they have.
+    """
     if to_fmt not in _SERIALIZERS:
         raise ValueError(f"unknown target format: {to_fmt}")
     _sort_model(model)
-    content, warnings = _SERIALIZERS[to_fmt](model)
+    content, warnings = (model_to_json(model, headers) if to_fmt == "json"
+                         else _SERIALIZERS[to_fmt](model))
     return {"content": content, "warnings": warnings}
 
 
-def convert(text: str, to_fmt: str, from_fmt: str | None = None, filename: str = ""):
+def convert(text: str, to_fmt: str, from_fmt: str | None = None, filename: str = "", headers=None):
     """One-shot parse + serialize. Returns ``{content, warnings, summary, from}``."""
     p = parse(text, from_fmt=from_fmt, filename=filename)
-    s = serialize(p["model"], to_fmt)
+    s = serialize(p["model"], to_fmt, headers)
     p["summary"]["to"] = to_fmt
     return {"content": s["content"], "warnings": p["warnings"] + s["warnings"],
             "summary": p["summary"], "from": p["from"]}

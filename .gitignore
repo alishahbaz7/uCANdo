@@ -14,6 +14,8 @@ data/uCANdoWindow/
 data/uCANdoDevWin/
 # usage reports waiting to be sent (usage_client) — per machine, holds the install id
 data/usage.json
+# The platform's header list, uploaded by the person: theirs, never this repo's.
+data/field_names.json
 *.asc
 *.blf
 *.db

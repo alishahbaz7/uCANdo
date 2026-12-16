@@ -5,15 +5,18 @@ via a :class:`~ucando.logger.CanLogger` tap). Decoded scalar signals are
 appended to bounded per-signal ring buffers; the UI polls :meth:`series` to
 draw strip charts.
 
-The decoder is deliberately defensive: unknown IDs, short payloads, and
-multiplexed/choice (non-numeric) signals are skipped rather than raised, so a
-partial or mismatched DBC never stalls the live view.
+The decoder is deliberately defensive: unknown IDs and short payloads are skipped
+rather than raised, so a partial or mismatched DBC never stalls the live view. A
+signal with a value table (``Closed`` / ``Open``) is buffered as its number like any
+other - :meth:`info` hands the page the words - because a value that is on the bus
+and shown as "not seen" is a wrong statement about the vehicle.
 """
 
 from __future__ import annotations
 
 import threading
 import time
+from bisect import bisect_right
 from collections import Counter, deque
 
 import cantools
@@ -21,6 +24,24 @@ import cantools
 from .derived import AlarmMonitor, ComputedSignals
 
 COMPUTED_PREFIX = "COMPUTED"
+
+
+def _numbers(db, frame_id: int, data: bytes) -> dict:
+    """Every signal of one frame as a number, value-table signals included.
+
+    ``allow_truncated``: some messages legitimately vary DLC frame-to-frame (a
+    state-only send has fewer bytes) - what is present decodes, as in framedecode.py.
+    """
+    return db.decode_message(frame_id, data, decode_choices=False, allow_truncated=True)
+
+
+def _choices(s) -> list:
+    """``[[value, word], ...]`` of a value table, by the *decoded* value - the one the
+    series carry - so a scaled signal's table still finds its word."""
+    if not s.choices:
+        return []
+    return [[float(s.conversion.raw_to_scaled(raw, decode_choices=False)), str(word)]
+            for raw, word in s.choices.items()]
 
 
 class SignalViewer:
@@ -41,6 +62,8 @@ class SignalViewer:
         # Callables invoked with a copy of the latest values each frame, OUTSIDE
         # the lock (e.g. the rules engine). Like logger taps, kept cheap.
         self._value_subscribers: list = []
+        # The log open for playback: id -> (times, payloads), times on the series' clock.
+        self._log: dict[int, tuple[list, list]] | None = None
 
     # ----- DBC management --------------------------------------------------
     def load_dbc_string(self, text: str, name: str = "inline.dbc") -> dict:
@@ -88,7 +111,8 @@ class SignalViewer:
                                  "minimum": getattr(s, "minimum", None),
                                  "maximum": getattr(s, "maximum", None),
                                  "length": getattr(s, "length", None),
-                                 "is_signed": bool(getattr(s, "is_signed", False))})
+                                 "is_signed": bool(getattr(s, "is_signed", False)),
+                                 "choices": _choices(s)})
             return {"loaded": True, "dbc": self._dbc_name,
                     "messages": len(self._db.messages), "signals": sigs}
 
@@ -99,10 +123,7 @@ class SignalViewer:
         with self._lock:
             self._frames_seen += 1
         try:
-            # allow_truncated: some messages legitimately vary DLC frame-to-frame
-            # (e.g. state-only sends fewer bytes) — decode what's present rather
-            # than dropping the frame outright (matches framedecode.py's convention).
-            decoded = self._db.decode_message(msg.arbitration_id, bytes(msg.data), allow_truncated=True)
+            decoded = _numbers(self._db, msg.arbitration_id, bytes(msg.data))
         except Exception:
             return
         t = msg.timestamp or time.time()
@@ -116,7 +137,6 @@ class SignalViewer:
                 self._t0 = t
             rel = round(t - self._t0, 4)
             for sig_name, value in decoded.items():
-                # Skip choice/enumeration (NamedSignalValue) — not chartable.
                 if not isinstance(value, (int, float)):
                     try:
                         value = float(value)
@@ -178,10 +198,7 @@ class SignalViewer:
                 unknown_counts[fid] += 1
                 continue
             try:
-                # allow_truncated: a message's real DLC can be shorter than its
-                # widest signal on some frames (e.g. state-only sends) — decode
-                # what's present rather than dropping the frame outright.
-                decoded = db.decode_message(fid, bytes(fr["data"]), allow_truncated=True)
+                decoded = _numbers(db, fid, bytes(fr["data"]))
             except Exception as exc:
                 err = error_counts.setdefault(fid, {"count": 0, "error": str(exc)})
                 err["count"] += 1
@@ -203,12 +220,46 @@ class SignalViewer:
             frames_decoded += decoded_any
         return {
             "loaded": True, "frames_seen": frames_seen, "frames_decoded": frames_decoded,
-            "series": series,
+            "series": series, "t0": t0,
             "unknown_ids": [{"id_hex": f"{i:X}", "count": c}
                             for i, c in sorted(unknown_counts.items(), key=lambda kv: -kv[1])],
             "decode_errors": [{"id_hex": f"{i:X}", "count": v["count"], "error": v["error"]}
                               for i, v in sorted(error_counts.items(), key=lambda kv: -kv[1]["count"])],
         }
+
+    # ----- the open log, frame by frame ------------------------------------
+    def open_log(self, frames_by_id: dict, t0: float | None) -> None:
+        """Keep a log for playback by frame. ``t0`` is the series' zero
+        (:meth:`decode_frames_offline`), so one playhead time means the same in both."""
+        log = {}
+        if t0 is None:                         # nothing in it decodes: its bytes still play
+            t0 = min((b["timestamps"][0] for b in frames_by_id.values() if b["timestamps"]), default=0.0)
+        for (fid, _ext), b in frames_by_id.items():
+            at = [ts - t0 for ts in b["timestamps"]]
+            log[fid] = (at, b["payloads"])
+        with self._lock:
+            self._log = log
+
+    def close_log(self) -> None:
+        with self._lock:
+            self._log = None
+
+    def log_rows(self, t: float) -> list[dict]:
+        """Each ID's latest frame at playhead ``t`` - what a logger connected since the
+        start of the log would show (:meth:`ucando.logger.CanLogger.live_rows`)."""
+        with self._lock:
+            log = self._log or {}
+        rows = []
+        for fid in sorted(log):
+            at, pays = log[fid]
+            n = bisect_right(at, t)
+            if not n:
+                continue
+            rows.append({"id": fid, "id_hex": f"{fid:X}", "count": n, "dlc": len(pays[n - 1]),
+                         "data": pays[n - 1].hex().upper(), "age_s": round(max(0.0, t - at[n - 1]), 3),
+                         "period_ms": (round((at[-1] - at[0]) / (len(at) - 1) * 1000, 1)
+                                       if len(at) > 1 else None)})
+        return rows
 
     def add_value_subscriber(self, fn) -> None:
         if fn not in self._value_subscribers:

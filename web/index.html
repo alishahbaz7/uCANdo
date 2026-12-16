@@ -290,7 +290,7 @@
                 <span class="spacer"></span>
                 <span id="tvTileCount" class="ui-count"></span>
               </div>
-              <div id="tvTiles"></div>
+              <div id="tvTiles" class="tv-tiles"></div>
             </div>
             <div class="tv-layout" id="tvBytesPane">
               <div class="tv-left">
@@ -427,30 +427,102 @@
           <span id="cvStatus" class="muted-line m0"></span>
           <span class="spacer"></span>
           <span id="cvSelCount" class="ui-count"></span>
+          <input type="file" id="cvNamesFile" accept=".json" hidden />
+          <button type="button" class="btn btn-ico" id="btnCvNames" aria-haspopup="menu" data-tip="The platform's header list (header.json), kept on this PC. A JSON takes its field names from it: the header's own name where there is one, otherwise a small first letter and no spaces.">
+            <span data-icon="list"></span><span>Field names</span><span id="cvNamesCount" class="ui-count"></span></button>
           <button type="button" class="btn btn-ico btn-clear" id="btnCvClear" data-tip="Close this database. Nothing is saved.">
             <span data-icon="trash"></span><span>Clear</span></button>
         </div>
+        <div id="cvBad" class="panel hidden"></div>
 
         <div id="cvWorkbench" class="hidden">
           <div class="toolbar">
-            <div class="cv-search">
-              <span data-icon="search"></span>
-              <input id="cvSearch" placeholder="Filter signals" />
-            </div>
-            <button type="button" class="btn-mini" id="cvSelAll">Select all</button>
-            <button type="button" class="btn-mini" id="cvSelNone">None</button>
-            <button type="button" class="btn-mini btn-ico" id="cvEditToggle" data-tip="Unlock the fields for editing."></button>
+            <div id="cvTabs" class="segbar" role="radiogroup" aria-label="What is shown"></div>
             <span class="spacer"></span>
+            <button type="button" class="btn btn-ico hidden" id="btnCvUndo" data-tip="Take back the last add, delete, replace, merge or repair.">
+              <span data-icon="undo"></span><span>Undo</span></button>
             <label>Download as <select id="cvTo"></select></label>
             <button type="button" class="btn btn-ico btn-primary" id="btnCvDownload">
               <span data-icon="download"></span><span>Download</span></button>
           </div>
-          <div id="cvLoss" class="muted-line cv-loss"></div>
-          <div id="cvTable"></div>
+          <div id="cvPaneSignals">
+            <div class="toolbar">
+              <div class="cv-search">
+                <span data-icon="search"></span>
+                <input id="cvSearch" placeholder="Filter signals" />
+              </div>
+              <button type="button" class="btn-mini" id="cvSelAll">Select all</button>
+              <button type="button" class="btn-mini" id="cvSelNone">None</button>
+              <button type="button" class="btn-mini btn-ico" id="cvEditToggle" data-tip="Unlock the fields for editing."></button>
+              <span id="cvLoss" class="muted-line m0"></span>
+            </div>
+            <div id="cvTable"></div>
+          </div>
+          <div id="cvPaneChecks" class="panel hidden"></div>
+          <div id="cvPaneJson" class="panel hidden">
+            <div class="panel-head">
+              <span class="ph-t" data-tip="The file as it will be downloaded. A changed line shows what it was.">Signature JSON <span id="cvJsonCount" class="ui-count"></span></span>
+              <span class="ph-tools">
+                <span id="cvJsonSide" class="segbar segbar-sm" role="radiogroup" aria-label="Which version"></span>
+                <button type="button" class="btn-mini btn-ico" id="btnCvCopy"><span data-icon="copy"></span><span>Copy</span></button>
+              </span>
+            </div>
+            <div id="cvJson" class="json-view"></div>
+          </div>
+          <div id="cvPaneCompare" class="panel hidden">
+            <div class="panel-head">
+              <span class="ph-t" data-tip="Signals are paired by where they sit in the frame, then by name, so a renamed signal is not reported as missing.">Compare <span id="cvCmpCount" class="ui-count"></span></span>
+              <span class="ph-tools">
+                <span id="cvCmpView" class="segbar segbar-sm" role="radiogroup" aria-label="Which signals"></span>
+                <button type="button" class="btn-mini btn-ico hidden" id="btnCvMerge" data-tip="Add, delete or take over many signals at once. The file on this PC is not changed: Download saves the result."><span data-icon="merge"></span><span>Merge</span></button>
+                <input type="file" id="cvCmpFile" accept=".dbc,.json,.csv,.xml" hidden />
+                <button type="button" class="btn-mini btn-ico" id="btnCvCmp"><span data-icon="upload"></span><span>Upload second file</span></button>
+              </span>
+            </div>
+            <div id="cvCmp" class="table-wrap"></div>
+          </div>
           <div id="cvWarnings" class="cv-warnings"></div>
         </div>
 
         <div id="cvEmpty" class="empty-anim"></div>
+      </section>
+
+      <!-- ===== Cloud check (the device's cloud log against the bus) ===== -->
+      <section id="view-cloud" class="view hidden">
+        <div class="toolbar">
+          <input type="file" id="ccLogFile" accept=".csv,.txt,.log" hidden />
+          <input type="file" id="ccDefFile" accept=".json,.dbc,.csv" hidden />
+          <input type="file" id="ccRefFile" accept=".trc,.asc,.blf,.csv,.log" multiple hidden />
+          <button type="button" class="btn btn-ico" id="btnCcLog" data-tip="The platform's raw log export: one device packet in each row.">
+            <span data-icon="upload"></span><span>Cloud log</span></button>
+          <button type="button" class="btn btn-ico" id="btnCcDef" data-tip="A Signature JSON, DBC or CSV. It names the values in the packets and says which CAN IDs should be there.">
+            <span data-icon="upload"></span><span>Signal definition</span></button>
+          <button type="button" class="btn btn-ico" id="btnCcRef" aria-haspopup="menu" data-tip="What was on the bus: CAN logs, or what TX replay sends. Every frame the device reported is looked up in it, byte for byte.">
+            <span data-icon="upload"></span><span>Reference log</span></button>
+          <span id="ccStatus" class="muted-line m0"></span>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ico btn-primary hidden" id="btnCcXlsx" data-tip="Findings, packets, signals, the matrix in values and in bytes, and differences, a sheet each.">
+            <span data-icon="download"></span><span>Download Excel</span></button>
+          <button type="button" class="btn btn-ico btn-clear hidden" id="btnCcClear" data-tip="Close all files of this check. Nothing is saved.">
+            <span data-icon="trash"></span><span>Clear</span></button>
+        </div>
+        <div id="ccFiles" class="cc-files"></div>
+        <div id="ccBody" class="hidden">
+          <div id="ccTiles" class="cards"></div>
+          <div class="toolbar cc-bar">
+            <div id="ccTabs" class="segbar" role="radiogroup" aria-label="What is shown"></div>
+            <div id="ccMode" class="segbar hidden" role="radiogroup" aria-label="Values or bytes" data-tip="Values: a column for each signal. Bytes: the eight bytes of each CAN ID. A lit cell changed since the packet before it; a red one is outside the range the definition gives."></div>
+            <select id="ccFilter" aria-label="Filter"></select>
+            <div class="cv-search" id="ccSearchBox">
+              <span data-icon="search"></span>
+              <input id="ccSearch" placeholder="Search" />
+            </div>
+            <span class="spacer"></span>
+            <span id="ccCount" class="ui-count"></span>
+          </div>
+          <div id="ccPane"></div>
+        </div>
+        <div id="ccEmpty" class="empty-anim"></div>
       </section>
 
       <!-- ===== Auto-RE (confidence-tiered identification) ===== -->
@@ -555,9 +627,10 @@
           <button type="button" class="btn hidden" id="btnSigLogBack">Back to live</button>
           <span class="tb-sep"></span>
           <button type="button" class="btn btn-ico" id="btnSigFold" data-tip="Hide the signal list to give the data more width.">Hide signals</button>
-          <span class="segbar" id="sigViewToggle" data-tip="Table: exact values at the playhead. Tiles: the current value per signal. Chart: the trend around the playhead.">
-            <button class="seg active" data-mode="table">Table</button>
+          <span class="segbar" id="sigViewToggle" data-tip="Tiles: every signal the DBC finds on the bus. Bytes: every ID's raw payload, and one ID's bits as a matrix. Table: the ticked signals over time, a row each step. Chart: their trend.">
             <button class="seg" data-mode="tiles">Tiles</button>
+            <button class="seg" data-mode="bytes">Bytes</button>
+            <button class="seg" data-mode="table">Table</button>
             <button class="seg" data-mode="chart">Chart</button>
           </span>
           <span class="hidden" id="sigExportWrap">
@@ -669,11 +742,39 @@
               </div>
               <div class="table-wrap" id="sigTableWrap"></div>
             </div>
-            <div class="panel" id="sigTilePanel" hidden>
-              <div class="panel-head"><span class="ph-t">Tiles</span>
-                <span id="sigTileHint" class="ui-count"></span>
+            <div class="panel" id="sigWirePanel" hidden>
+              <div class="panel-head"><span class="ph-t" id="svTitle">Tiles</span>
+                <span id="svStatus" class="ui-count"></span>
               </div>
-              <div id="sigTiles" class="pane-pad"></div>
+              <div class="pane-pad" id="svPane">
+                <div id="svTilesPane" class="hidden">
+                  <div class="tv-tools">
+                    <input type="search" id="svSearch" class="w-200" placeholder="Search signals" aria-label="Search signals" spellcheck="false" />
+                    <span class="segbar segbar-sm" id="svShow" role="radiogroup" aria-label="Signals shown"></span>
+                    <span class="spacer"></span>
+                    <span id="svTileCount" class="ui-count"></span>
+                  </div>
+                  <div id="svTiles" class="tv-tiles"></div>
+                </div>
+                <div class="tv-layout hidden" id="svBytesPane">
+                  <div class="tv-left">
+                    <div class="tv-sub">IDs on the bus <span id="svIdCount" class="ui-count">0</span>
+                      <span class="spacer"></span>
+                      <span class="segbar segbar-sm hidden" id="svIdFilter" role="radiogroup" aria-label="IDs shown"></span></div>
+                    <div class="table-wrap">
+                      <table class="data-table mono" id="svIdTable">
+                        <thead><tr><th>ID</th><th class="num">DLC</th><th class="num">Count</th><th>Last payload</th></tr></thead>
+                        <tbody></tbody>
+                      </table>
+                    </div>
+                  </div>
+                  <div class="tv-right">
+                    <div class="tv-sub">Payload preview <span id="svSelId" class="ui-count"></span></div>
+                    <div id="svDefName" class="muted-line">No DBC loaded.</div>
+                    <div id="svDecode"></div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -913,6 +1014,19 @@ Never reported: CAN frames, IDs, payloads, signal values, DBCs, log files or the
   <!-- First start: a welcome, never a notice of what is reported (user skill
        app-control — these exact words, in every app). Settings → Edit name
        reopens it as "Your name", with Cancel and Save. -->
+  <dialog id="cvMergeDlg" class="ui-dlg">
+    <form method="dialog">
+      <div class="ui-dlg-head"><h2>Merge</h2></div>
+      <div class="ui-dlg-body">
+        <div class="cv-merge-files" id="cvMergeFiles"></div>
+        <div class="cv-merge-opts" id="cvMergeOpts"></div>
+      </div>
+      <div class="ui-dlg-foot"><span class="spacer"></span>
+        <button type="button" class="btn" id="btnCvMergeNo">Cancel</button>
+        <button type="button" class="btn btn-primary btn-ico" id="btnCvMergeGo"></button></div>
+    </form>
+  </dialog>
+
   <dialog id="welcomeDlg" class="ui-dlg">
     <form method="dialog" id="welcomeForm">
       <div class="ui-dlg-head"><h2 id="welcomeTitle">Hi! May I have your name, please?</h2></div>

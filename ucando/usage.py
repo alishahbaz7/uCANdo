@@ -36,7 +36,7 @@ TEST_URL = os.environ.get("UCANDO_USAGE_URL") or None
 #: so a page can never put free text into the report.
 VIEWS = frozenset({
     "dashboard", "logger", "replay", "re", "autore", "framedec", "convert", "dbc", "oem",
-    "signals", "scheduler", "automation", "dtc", "decoder",
+    "signals", "scheduler", "automation", "dtc", "decoder", "cloud",
 })
 
 # uCANdo's own counters — camelCase, counts only, read into the session's metrics on each tick.

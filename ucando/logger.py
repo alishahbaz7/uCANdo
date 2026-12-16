@@ -66,6 +66,11 @@ class CanLogger:
         self.total = 0
         self.start_ts: Optional[float] = None
         self.last_ts: Optional[float] = None
+        # Arrival times on this PC's clock. A frame's own timestamp is the adapter's, and
+        # its zero is the adapter's business (PCAN counts from boot): "how long ago" and
+        # "since connecting" can only be told from here.
+        self._start_at = self._last_at = time.perf_counter()
+        self._seen_at: dict[tuple[int, bool], float] = {}
         self._recent: deque[dict] = deque(maxlen=RECENT_MAXLEN)
         self._fps_window: deque[float] = deque()
         # key -> aggregated stat. key is (arbitration_id, is_extended).
@@ -88,6 +93,7 @@ class CanLogger:
             return
         self._running = True
         self.start_ts = time.time()
+        self._start_at = self._last_at = time.perf_counter()
         self._thread = threading.Thread(target=self._run, name="can-logger", daemon=True)
         self._thread.start()
 
@@ -117,6 +123,8 @@ class CanLogger:
         with self._lock:
             self.total += 1
             self.last_ts = now
+            self._last_at = time.perf_counter()
+            self._seen_at[(msg.arbitration_id, bool(msg.is_extended_id))] = self._last_at
             self._recent.append(_frame_dict(msg))
 
             self._fps_window.append(now)
@@ -215,7 +223,7 @@ class CanLogger:
     # ----- snapshot for the UI --------------------------------------------
     def snapshot(self, recent_limit: int = 60) -> dict:
         with self._lock:
-            elapsed = (self.last_ts - self.start_ts) if (self.start_ts and self.last_ts) else 0.0
+            elapsed = max(0.0, self._last_at - self._start_at) if self.last_ts else 0.0
             fps = len(self._fps_window) / FPS_WINDOW_S if self._fps_window else 0.0
             ids = sorted(self._ids.values(), key=lambda s: s["id"])
             recent = list(self._recent)[-recent_limit:][::-1]  # newest first
@@ -233,6 +241,19 @@ class CanLogger:
                 "recent": recent,
             }
 
+    def live_rows(self) -> list[dict]:
+        """Latest payload per ID with its age and rhythm - the shape of
+        ``txverify.TxRecorder.ids()``, so one view draws what is sent and what is received."""
+        with self._lock:
+            now = time.perf_counter()
+            rows = [{"id": s["id"], "id_hex": f"{s['id']:X}", "extended": s["ext"], "count": s["count"],
+                     "dlc": s["dlc"], "data": s["data"].replace(" ", ""),
+                     "age_s": round(max(0.0, now - self._seen_at.get(k, now)), 3),
+                     "period_ms": round(s["period_ms"], 1) or None}
+                    for k, s in self._ids.items()]
+        rows.sort(key=lambda r: r["id"])
+        return rows
+
     def _bus_load(self, fps: float) -> float:
         """Rough bus-load estimate assuming ~110 bits/standard frame @ bitrate."""
         bitrate = 0
@@ -249,5 +270,7 @@ class CanLogger:
             self._recent.clear()
             self._fps_window.clear()
             self._ids.clear()
+            self._seen_at.clear()
+            self._start_at = self._last_at = time.perf_counter()
             self.start_ts = time.time()
             self.last_ts = None

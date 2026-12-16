@@ -86,7 +86,7 @@ MSG_902,902,0,8,transmission__selctor,24,3,Motorola,0,1,0,0,7,,0:P;1:R;2:N;3:D,g
 | `byte_order` | **`Motorola`** (big-endian) or **`Intel`** (little-endian) |
 | `signed` | `1` = two's complement |
 | `scale` | multiplier |
-| `offset` | offset (physical = raw·scale + offset) |
+| `offset` | offset (physical = raw·scale + offset; a JSON holds it without a sign and subtracts it — `JSON_SIGNATURE_DECODE.md` §1d) |
 | `min`, `max` | physical range (blank if none) |
 | `unit` | engineering unit |
 | `value_table` | enum map, `;`-separated `raw:label` pairs (blank if none) |

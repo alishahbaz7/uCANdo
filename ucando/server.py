@@ -60,6 +60,10 @@ from . import txproject
 from . import txpatch
 from . import txverify
 from . import framedecode, jsondecode
+from . import fieldnames, logstore, sigcheck
+from .cloudcheck import CloudCheck
+from .cloudcheck.check import Reference
+from .cloudcheck.excel import workbook as _cloud_workbook
 from . import usage as usage_mod
 from . import channel
 
@@ -984,15 +988,9 @@ def tx_live(frame_id: int | None = None, limit: int = 60):
     pack describes 54 of the 116 IDs this capture transmits), so without this the
     UI cannot tell "no signals" from "this ID isn't in your file".
     """
-    if _tx_view_json is not None:
-        def_ids = sorted(_tx_view_json)
-    elif _tx_view_db is not None:
-        def_ids = sorted(m.frame_id for m in _tx_view_db.messages)
-    else:
-        def_ids = []
     return {"ok": True, **tx_recorder.status(),
             "definition": _tx_view_name,
-            "def_ids": def_ids,
+            "def_ids": _wire_ids(_tx_view_json, _tx_view_db),
             "ids": tx_recorder.ids(),
             "recent": tx_recorder.recent(limit, frame_id)}
 
@@ -1011,27 +1009,58 @@ def tx_live_decode(frame_id: int, data: str | None = None):
         data = row["data"]
     if _tx_view_json is None and _tx_view_db is None:
         return _err("load a Signature JSON or DBC to decode against")
-    known = _tx_view_json is not None and frame_id in _tx_view_json
-    if _tx_view_db is not None:
-        known = any(m.frame_id == frame_id for m in _tx_view_db.messages)
-    if not known:
+    return _wire_decode(frame_id, data, _tx_view_name, _tx_view_json, _tx_view_db)
+
+
+def _wire_ids(js, db) -> list[int]:
+    """The IDs a definition (Signature JSON or DBC) describes."""
+    return sorted(js) if js is not None else sorted(m.frame_id for m in db.messages) if db is not None else []
+
+
+def _wire_decode(frame_id: int, data: str, name: str | None, js=None, db=None) -> dict:
+    """One frame in full: bytes, signals and their bits. TX replay and the Signal viewer."""
+    known = _wire_ids(js, db)
+    if frame_id not in known:
         # cantools raises a bare KeyError(<decimal id>) here, which reads as
         # nonsense in a UI. A partially reverse-engineered DBC covering only some
         # of a real bus is the normal case, not an error.
-        total = len(_tx_view_json) if _tx_view_json is not None else len(_tx_view_db.messages)
-        return _err(f"0x{frame_id:X} is not described in {_tx_view_name} "
-                    f"({total} messages) — the raw bytes are still shown")
+        return _err(f"0x{frame_id:X} is not described in {name} "
+                    f"({len(known)} messages) — the raw bytes are still shown")
     try:
-        if _tx_view_json is not None:
-            return {"ok": True, "source": "json", **jsondecode.decode_frame(
-                _tx_view_json, frame_id, data)}
-        return {"ok": True, "source": "dbc", **framedecode.decode_frame(
-            _tx_view_db, frame_id, data)}
+        if js is not None:
+            return {"ok": True, "source": "json", **jsondecode.decode_frame(js, frame_id, data)}
+        return {"ok": True, "source": "dbc", **framedecode.decode_frame(db, frame_id, data)}
     except Exception as exc:
         return _err(str(exc))
 
 
 _TILE_KEYS = ("name", "raw", "physical", "choice", "unit", "min", "max", "out_of_range")
+
+
+def _wire_signals(rows: list[dict], name: str | None, js=None, db=None, patched: dict | None = None) -> dict:
+    """Every row the definition describes, decoded at once: the Tiles of TX replay and of
+    the Signal viewer. Values only (a bit layout costs a packer call per bit)."""
+    if js is None and db is None:
+        return {"ok": True, "definition": None, "transmitted": len(rows), "messages": []}
+    known, out = set(_wire_ids(js, db)), []
+    for row in rows:
+        if row["id"] not in known:
+            continue
+        base = {"id": row["id"], "id_hex": row["id_hex"], "count": row["count"],
+                "age_s": row["age_s"], "period_ms": row["period_ms"]}
+        try:
+            dec = (jsondecode.decode_frame(js, row["id"], row["data"]) if js is not None
+                   else framedecode.decode_frame(db, row["id"], row["data"], cells=False))
+        except Exception as exc:              # one bad frame must not blank every tile
+            out.append({**base, "name": None, "error": str(exc), "signals": []})
+            continue
+        if dec.get("error"):
+            out.append({**base, "name": dec.get("name"), "error": dec["error"], "signals": []})
+            continue
+        out.append({**base, "name": dec.get("name"), "signals": [
+            {**{k: s.get(k) for k in _TILE_KEYS}, "patch": (patched or {}).get((dec.get("name"), s["name"]))}
+            for s in dec.get("signals", [])]})
+    return {"ok": True, "definition": name, "transmitted": len(rows), "messages": out}
 
 
 @app.get("/api/tx/live/signals")
@@ -1045,35 +1074,11 @@ def tx_live_signals():
     a forced value, "counter"/"monotonic" keep a loop continuous) — what left the machine is
     then not what the log said, and the tile must say so.
     """
-    rows = tx_recorder.ids()
-    if _tx_view_json is None and _tx_view_db is None:
-        return {"ok": True, "definition": None, "transmitted": len(rows), "messages": []}
     patched: dict[tuple[str, str], str] = {}
     if tx_patcher is not None:
         for r in tx_patcher.config()["rules"]:
             patched[(r["message"], r["signal"])] = r["kind"]
-    known = (set(_tx_view_json) if _tx_view_json is not None
-             else {m.frame_id for m in _tx_view_db.messages})
-    out = []
-    for row in rows:
-        if row["id"] not in known:
-            continue
-        base = {"id": row["id"], "id_hex": row["id_hex"], "count": row["count"],
-                "age_s": row["age_s"], "period_ms": row["period_ms"]}
-        try:
-            dec = (jsondecode.decode_frame(_tx_view_json, row["id"], row["data"])
-                   if _tx_view_json is not None
-                   else framedecode.decode_frame(_tx_view_db, row["id"], row["data"], cells=False))
-        except Exception as exc:              # one bad frame must not blank every tile
-            out.append({**base, "name": None, "error": str(exc), "signals": []})
-            continue
-        if dec.get("error"):
-            out.append({**base, "name": dec.get("name"), "error": dec["error"], "signals": []})
-            continue
-        out.append({**base, "name": dec.get("name"), "signals": [
-            {**{k: s.get(k) for k in _TILE_KEYS}, "patch": patched.get((dec.get("name"), s["name"]))}
-            for s in dec.get("signals", [])]})
-    return {"ok": True, "definition": _tx_view_name, "transmitted": len(rows), "messages": out}
+    return _wire_signals(tx_recorder.ids(), _tx_view_name, _tx_view_json, _tx_view_db, patched)
 
 
 @app.post("/api/tx/live/definition")
@@ -1618,7 +1623,54 @@ def signals_info():
 @app.get("/api/signals/series")
 def signals_series(keys: str | None = None):
     key_list = keys.split(",") if keys else None
-    return viewer.series(key_list)
+    # Straight to JSON: FastAPI's own conversion walks every point in Python, and with 80
+    # signals open that held the interpreter long enough to make a running replay late.
+    return JSONResponse(viewer.series(key_list))
+
+
+def _sig_rows(t: float | None) -> list[dict]:
+    """Each ID's latest frame: on the bus now, or at playhead ``t`` of the open log."""
+    if t is not None:
+        return viewer.log_rows(t)
+    log = bus.logger
+    return log.live_rows() if log else []
+
+
+def _sig_dbc() -> str | None:
+    name = viewer.info().get("dbc")
+    return os.path.basename(str(name)) if name else None
+
+
+@app.get("/api/signals/live")
+def signals_live(t: float | None = None):
+    """What the Signal viewer's Bytes view lists - the shape of ``/api/tx/live``."""
+    rows = _sig_rows(t)
+    return {"ok": True, "connected": bus.connected, "definition": _sig_dbc(),
+            "def_ids": _wire_ids(None, viewer.db()), "frames": sum(r["count"] for r in rows),
+            "unique_ids": len(rows), "ids": rows}
+
+
+@app.get("/api/signals/live/signals")
+def signals_live_signals(t: float | None = None):
+    """Every signal of the loaded DBC that is on the bus (or at the playhead), for the tiles."""
+    return _wire_signals(_sig_rows(t), _sig_dbc(), db=viewer.db())
+
+
+@app.get("/api/signals/live/decode")
+def signals_live_decode(frame_id: int, t: float | None = None):
+    row = next((r for r in _sig_rows(t) if r["id"] == frame_id), None)
+    if row is None:
+        return _err("that ID has not been received yet")
+    if viewer.db() is None:
+        return _err("load a DBC to decode against")
+    return _wire_decode(frame_id, row["data"], _sig_dbc(), db=viewer.db())
+
+
+@app.post("/api/signals/log/close")
+def signals_log_close():
+    """Back to live: let go of the log held for playback."""
+    viewer.close_log()
+    return {"ok": True}
 
 
 @app.post("/api/signals/clear")
@@ -2098,17 +2150,22 @@ def log_signals(req: LogPathReq):
     decode, so the same strip charts / signal picker work from a file."""
     from .reverse import load_log_frames, flatten_frames_by_id
     try:
-        flat = flatten_frames_by_id(load_log_frames(req.path))
+        frames = load_log_frames(req.path)
     except Exception as exc:
         return _err(str(exc))
-    result = viewer.decode_frames_offline(flat)
+    result = viewer.decode_frames_offline(flatten_frames_by_id(frames))
     if not result["loaded"]:
         return _err("Load a DBC into the Signal Viewer first")
-    return {"ok": True, **result}
+    viewer.open_log(frames, result["t0"])
+    return JSONResponse({"ok": True, **result})
 
 
 # ----- Format converter (DBC ⇄ JSON ⇄ CSV) ---------------------------------
 from . import convert as _convert_mod
+
+
+#: The platform's header list (``fieldnames``): uploaded once, kept in the data folder.
+header_list = fieldnames.HeaderList(os.path.join(DATA_DIR, "field_names.json"))
 
 
 @app.post("/api/convert")
@@ -2119,8 +2176,9 @@ async def convert_route(to: str, file: UploadFile = File(...), src: str | None =
     Returns the converted text plus a summary and any (loss) warnings.
     """
     try:
-        text = (await file.read()).decode("utf-8", "replace")
-        res = _convert_mod.convert(text, to_fmt=to, from_fmt=src, filename=file.filename or "")
+        text = (await file.read()).decode("utf-8-sig", "replace")
+        res = _convert_mod.convert(text, to_fmt=to, from_fmt=src, filename=file.filename or "",
+                                   headers=header_list)
     except Exception as exc:
         return _err(str(exc))
     stem = (file.filename or "converted").rsplit(".", 1)[0] or "converted"
@@ -2132,13 +2190,46 @@ async def convert_route(to: str, file: UploadFile = File(...), src: str | None =
 async def convert_parse_route(file: UploadFile = File(...), src: str | None = None):
     """Parse an uploaded file into the editable canonical model (workbench)."""
     try:
-        text = (await file.read()).decode("utf-8", "replace")
+        text = (await file.read()).decode("utf-8-sig", "replace")
         res = _convert_mod.parse(text, from_fmt=src, filename=file.filename or "")
     except Exception as exc:
+        # A JSON that cannot be read still gets its checks: they say where it is wrong.
+        if (file.filename or "").lower().endswith(".json"):
+            return JSONResponse({"ok": False, "error": str(exc),
+                                 "checks": sigcheck.check_json(text, header_list)}, status_code=400)
         return _err(str(exc))
     stem = (file.filename or "converted").rsplit(".", 1)[0] or "converted"
-    return {"ok": True, "source_fmt": res["from"], "source_name": stem,
+    checks = (sigcheck.check_json(text, header_list) if res["from"] == "json"
+              else sigcheck.check_model(res["model"], header_list))
+    return {"ok": True, "source_fmt": res["from"], "source_name": stem, "checks": checks,
+            "text": text if res["from"] == "json" else None,
             "model": res["model"], "warnings": res["warnings"], "summary": res["summary"]}
+
+
+@app.post("/api/convert/repair")
+async def convert_repair_route(file: UploadFile = File(...), names: bool = True):
+    """Open a JSON that is broken or has faults, corrected, with a line for each correction.
+
+    ``names=false`` leaves the field names as they are: a file opened only to be compared
+    should show its own. The file on disk is never written.
+    """
+    from . import jsonrepair
+    try:
+        data, fixes = jsonrepair.repair((await file.read()).decode("utf-8-sig", "replace"))
+        text = _convert_mod.json_text(data)
+        signed = sum("has a sign" in f["text"] for f in sigcheck.check_json(text)["findings"])
+        res = _convert_mod.parse(text, from_fmt="json")
+        model, renamed = sigcheck.repair_names(res["model"], header_list) if names else (res["model"], 0)
+    except Exception as exc:
+        return _err(str(exc))
+    done = [str(f) for f in fixes]
+    if renamed:
+        done.append(f"{renamed} field name{'' if renamed == 1 else 's'} corrected.")
+    if signed:
+        done.append(f"{signed} offset{'' if signed == 1 else 's'} written without a sign.")
+    return {"ok": True, "source_fmt": "json", "source_name": (file.filename or "repaired").rsplit(".", 1)[0],
+            "checks": sigcheck.check_model(model, header_list, for_json=True), "text": text,
+            "model": model, "warnings": res["warnings"], "summary": res["summary"], "repairs": done}
 
 
 class ConvertExportReq(BaseModel):
@@ -2147,20 +2238,259 @@ class ConvertExportReq(BaseModel):
     source_name: str | None = "converted"
 
 
+class ConvertModelReq(BaseModel):
+    model: dict
+    source_fmt: str | None = None
+
+
+@app.post("/api/convert/json")
+def convert_json_route(req: ConvertModelReq):
+    """The Signature JSON this model makes, and which names the rules changed on the way."""
+    try:
+        renamed, _ = _convert_mod._dedupe_signal_names(req.model)
+        _, changes = fieldnames.json_names(req.model, header_list, renamed)
+        res = _convert_mod.serialize(req.model, "json", header_list)
+    except Exception as exc:
+        return _err(str(exc))
+    return {"ok": True, "content": res["content"], "warnings": res["warnings"],
+            "names": [{"id": fid, "from": a, "to": b, "header": h,
+                       "title": header_list.title(b)} for fid, a, b, h in changes]}
+
+
+@app.post("/api/convert/repair-model")
+def convert_repair_model_route(req: ConvertModelReq):
+    """The same for a definition that is open and was changed: only names can still be wrong."""
+    try:
+        model, renamed = sigcheck.repair_names(req.model, header_list)
+    except Exception as exc:
+        return _err(str(exc))
+    return {"ok": True, "model": model,
+            "repairs": [f"{renamed} field name{'' if renamed == 1 else 's'} corrected."] if renamed else []}
+
+
+@app.post("/api/convert/check")
+def convert_check_route(req: ConvertModelReq):
+    """The checks again, after an edit in the workbench."""
+    try:
+        return {"ok": True, "checks": sigcheck.check_model(
+            req.model, header_list, for_json=req.source_fmt == "json")}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+class ConvertCompareReq(BaseModel):
+    a: dict
+    b: dict
+
+
+@app.post("/api/convert/compare")
+def convert_compare_route(req: ConvertCompareReq):
+    """Two definitions signal by signal, whatever format each came from."""
+    try:
+        return {"ok": True, **sigcheck.compare(req.a, req.b, header_list)}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+class ConvertMergeReq(ConvertCompareReq):
+    actions: list[dict]
+
+
+@app.post("/api/convert/merge")
+def convert_merge_route(req: ConvertMergeReq):
+    """``a`` with the picked signals of ``b`` added, taken over, or its own deleted."""
+    try:
+        return {"ok": True, **sigcheck.merge(req.a, req.b, req.actions)}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.get("/api/fieldnames")
+def fieldnames_get():
+    return {"ok": True, **header_list.info()}
+
+
+@app.post("/api/fieldnames")
+async def fieldnames_upload(file: UploadFile = File(...)):
+    """Use this header list for the JSON field names from now on."""
+    try:
+        header_list.replace((await file.read()).decode("utf-8-sig", "replace"),
+                            os.path.basename(file.filename or ""))
+        return {"ok": True, **header_list.info()}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.post("/api/fieldnames/clear")
+def fieldnames_clear():
+    header_list.clear()
+    return {"ok": True, **header_list.info()}
+
+
 @app.post("/api/convert/export")
 def convert_export_route(req: ConvertExportReq):
     """Serialize an edited/filtered canonical model to ``to`` with a stamped name."""
     import datetime
     usage_mod.count("conversions")
     try:
-        res = _convert_mod.serialize(req.model, req.to)
+        res = _convert_mod.serialize(req.model, req.to, header_list)
     except Exception as exc:
         return _err(str(exc))
     ts = datetime.datetime.now().strftime("%d%m%y_%H%M%S")
     stem = (req.source_name or "converted").strip() or "converted"
-    prefix = "Signature_" if req.to == "json" else ""    # JSON = cloud Signature file
+    # JSON = the cloud's Signature file; a source already named so is not named so twice.
+    prefix = "Signature_" if req.to == "json" and not stem.startswith("Signature_") else ""
     return {"ok": True, "filename": f"{prefix}{stem}_{ts}.{req.to}",
             "content": res["content"], "warnings": res["warnings"]}
+
+
+# ===========================================================================
+# Cloud check (did the device report what was on the bus?)
+# ===========================================================================
+cloud_check = CloudCheck(header_list)
+
+
+def _cloud_summary() -> dict:
+    sent = tx_recorder.store()
+    plan = replayer.plan()
+    return {"ok": True, **cloud_check.summary(),
+            # What "From TX replay" would compare with, so the button can say it or stay off.
+            "replay": {"recorded": len(sent) if sent else 0,
+                       "planned": sum(s.frames for s in plan.segments) if plan else 0}}
+
+
+@app.get("/api/cloud")
+def cloud_get():
+    return _cloud_summary()
+
+
+@app.post("/api/cloud/log")
+async def cloud_log(file: UploadFile = File(...)):
+    """The platform's raw-log export. Read into memory only: it names real devices."""
+    data = await file.read()
+    try:
+        cloud_check.set_log(data.decode("utf-8-sig", "replace"), os.path.basename(file.filename or ""))
+    except Exception as exc:
+        return _err(str(exc))
+    usage_mod.count("cloudChecks")
+    return _cloud_summary()
+
+
+@app.post("/api/cloud/definition")
+async def cloud_definition(file: UploadFile = File(...)):
+    data = await file.read()
+    try:
+        cloud_check.set_definition(data.decode("utf-8-sig", "replace"), os.path.basename(file.filename or ""))
+        return _cloud_summary()
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.post("/api/cloud/reference")
+def cloud_reference(file: UploadFile = File(...)):
+    """A CAN log of what was on the bus. Several can be added; they count together."""
+    try:
+        store = logstore.load(_save_upload(file))
+        cloud_check.add_reference(Reference.from_store(os.path.basename(file.filename or ""), store))
+        return _cloud_summary()
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.post("/api/cloud/reference/replay")
+def cloud_reference_replay():
+    """What TX replay sent (recorded on the way out), else what it has loaded to send."""
+    try:
+        sent, plan = tx_recorder.store(), replayer.plan()
+        if sent is not None and len(sent):
+            cloud_check.add_reference(Reference.from_store("TX replay, as sent", sent, kind="replay"))
+        elif plan and plan.segments:
+            for seg in plan.segments:
+                name = os.path.basename(str(seg.item.path))
+                cloud_check.add_reference(Reference.from_store(name, seg.store, seg.sel, kind="replay"))
+        else:
+            return _err("TX replay has no log loaded")
+        return _cloud_summary()
+    except Exception as exc:
+        return _err(str(exc))
+
+
+class CloudRemoveReq(BaseModel):
+    what: str
+    name: str = ""
+
+
+@app.post("/api/cloud/remove")
+def cloud_remove(req: CloudRemoveReq):
+    try:
+        cloud_check.remove(req.what, req.name)
+        return _cloud_summary()
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.post("/api/cloud/clear")
+def cloud_clear():
+    cloud_check.clear()
+    return _cloud_summary()
+
+
+@app.get("/api/cloud/packets")
+def cloud_packets(filter: str = "all", q: str = "", offset: int = 0, limit: int = 200):
+    try:
+        return {"ok": True, **cloud_check.packets(filter, q, max(0, offset), min(max(1, limit), 1000))}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.get("/api/cloud/packet/{n}")
+def cloud_packet(n: int):
+    try:
+        return {"ok": True, "packet": cloud_check.packet(n)}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.get("/api/cloud/matrix")
+def cloud_matrix(mode: str = "values", offset: int = 0, limit: int = 200):
+    """Every packet's CAN data side by side: a row per packet, a column per signal or CAN ID."""
+    try:
+        return {"ok": True, **cloud_check.matrix(mode, max(0, offset), min(max(1, limit), 1000))}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.get("/api/cloud/signals")
+def cloud_signals():
+    return {"ok": True, "rows": cloud_check.signals()}
+
+
+@app.get("/api/cloud/signal")
+def cloud_signal(id: int, name: str):
+    try:
+        return {"ok": True, **cloud_check.history(id, name)}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.get("/api/cloud/compare")
+def cloud_compare():
+    res = cloud_check.compare()
+    if res is None:
+        return {"ok": True, "ids": [], "rows": [], "files": []}
+    return {"ok": True, **{k: v for k, v in res.items() if k != "packets"}}
+
+
+@app.get("/api/cloud/xlsx")
+def cloud_xlsx():
+    import datetime
+    if not cloud_check.log:
+        return _err("Upload a cloud log first")
+    stamp = datetime.datetime.now().strftime("%d%m%y_%H%M%S")
+    return Response(
+        content=_cloud_workbook(cloud_check),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="Cloud_check_{stamp}.xlsx"'})
 
 
 # ===========================================================================

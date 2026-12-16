@@ -33,7 +33,7 @@ def test_dbc_to_json_and_back_preserves_layout():
     odo = d["00000390"][0]
     assert odo["fieldName"] == "canOdometer"
     assert odo["reverse"] == 0 and odo["startingBit"] == 0 and odo["size"] == 24
-    rpm = [s for s in d["00000100"] if s["fieldName"] == "Rpm"][0]
+    rpm = [s for s in d["00000100"] if s["fieldName"] == "rpm"][0]   # small first letter
     assert rpm["reverse"] == 1 and rpm["startingBit"] == 0      # little-endian
     assert rpm["multiplier"] == 0.25
     # →JSON is lossy: units / min-max / value table dropped → reported
@@ -285,11 +285,11 @@ def test_duplicate_signal_names_get_can_id_suffix():
     # Qualified by *message name* (minus the shared HSC_ bus tag), not the CAN id:
     # "which frame did this come from" is the useful question, and a DBC already
     # guarantees signal names are unique within a message.
-    assert names["00000120"] == ["Odometer", "Checksum_Odometer"]
-    assert names["00000287"] == ["PackVoltage_Pack", "Checksum_Pack"]
-    assert names["0000029A"] == ["PackVoltage_Pack2"]
-    # Odometer appears once, so it keeps its bare name
-    assert "Odometer" in names["00000120"]
+    assert names["00000120"] == ["odometer", "checksum_Odometer"]
+    assert names["00000287"] == ["packVoltage_Pack", "checksum_Pack"]
+    assert names["0000029A"] == ["packVoltage_Pack2"]
+    # Odometer appears once, so it gets no qualifier
+    assert "odometer" in names["00000120"]
     assert any("Duplicate signal names" in w for w in r["warnings"])
 
 
@@ -304,7 +304,7 @@ def test_qualifier_falls_back_to_hex_id_without_message_names():
     }
     d = json.loads(cv.convert(json.dumps(sig), "json", filename="s.json")["content"])
     got = sorted(s["fieldName"] for v in d.values() for s in v)
-    assert got == ["Dup_12A", "Dup_287"]
+    assert got == ["dup_12A", "dup_287"]
 
 
 def test_qualifier_strip_skipped_when_it_would_collide():
@@ -323,7 +323,7 @@ BO_ 512 MSC_Pack: 8 Vector__XXX
     d = json.loads(cv.convert(dbc, "json", filename="x.dbc")["content"])
     got = sorted(s["fieldName"] for v in d.values() for s in v)
     # both strip to "Pack", so the full names are kept
-    assert got == ["V_HSC_Pack", "V_MSC_Pack"]
+    assert got == ["v_HSC_Pack", "v_MSC_Pack"]
 
 
 def test_json_decimal_keys_survive_a_csv_round_trip():
@@ -345,3 +345,38 @@ def test_dlc_and_evdata_losses_are_reported():
                     "multiplier": 1, "offset": 0, "signed": 0, "evData": 1}]}
     w2 = cv.convert(json.dumps(sig), "dbc", filename="s.json")["warnings"]
     assert any("evData" in x for x in w2)
+
+
+# ----- the cloud's offset rule: written without a sign, and subtracted -----
+def _one(**kw):
+    s = {"fieldName": "cellTemp", "reverse": 0, "startingBit": 0, "size": 8, "evData": 1,
+         "multiplier": 1, "offset": 0, "signed": 0, **kw}
+    return json.dumps({"00000486": [s]})
+
+
+def test_json_offset_is_written_without_a_sign():
+    dbc = DBC.replace("(0.25,0) [0|16000]", "(0.25,-40) [-40|16000]")
+    d = json.loads(cv.convert(dbc, "json", filename="x.dbc")["content"])
+    rpm = next(s for s in d["00000100"] if s["fieldName"] == "rpm")
+    assert rpm["offset"] == 40
+
+
+@pytest.mark.parametrize("offset", [40, -40])
+def test_json_offset_reads_as_subtracted_either_way(offset):
+    model = cv.parse(_one(offset=offset), filename="s.json")["model"]
+    assert model["messages"][0]["signals"][0]["offset"] == -40
+    # and goes out corrected
+    assert json.loads(cv.serialize(model, "json")["content"])["00000486"][0]["offset"] == 40
+
+
+def test_an_added_offset_cannot_be_held_by_the_json_and_is_said():
+    dbc = DBC.replace("(0.25,0) [0|16000]", "(0.25,2010) [2010|18000]")
+    r = cv.convert(dbc, "json", filename="x.dbc")
+    assert any("offset" in w.lower() and "2010" in w for w in r["warnings"])
+
+
+def test_json_is_written_in_the_platforms_layout():
+    text = cv.convert(_one(offset=40), "json", filename="s.json")["content"]
+    assert text.startswith('{\n    "00000486": [\n        {\n            "fieldName": "cellTemp",\n')
+    assert list(json.loads(text)["00000486"][0]) == [
+        "fieldName", "reverse", "startingBit", "size", "evData", "multiplier", "offset", "signed"]

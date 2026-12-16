@@ -450,3 +450,25 @@ def test_api_live_decode_and_verify(tmp_path):
         rep = client.post("/api/tx/verify", files={"file": ("bad.csv", fh, "text/csv")}).json()
     assert rep["ok"] is False and rep["unknown_payloads"] == 1
     assert client.get("/api/tx/verify/report").json()["report"]["unknown_payloads"] == 1
+
+
+# ----- the platform's raw-log export ($MMI packets) ------------------------
+def test_device_packets_are_read_and_a_filled_short_frame_is_the_same(mixed_dlc_log):
+    """The device fills a 5-byte frame up to 8 with zeros; that is not corruption."""
+    from tests.test_cloudcheck import export, packet
+
+    path, payloads = mixed_dlc_log
+    eng = TxEngine()
+    eng.load(path)
+    rec = TxRecorder()
+    rec.start_recording()
+    _run(eng, rec, speed=20.0)
+
+    can = "".join(f"{0x300 + i:08X}:{p.ljust(16, '0')};" for i, p in enumerate(payloads))
+    good = txverify.parse_cloud_log(export(packet(1, can=can)))
+    assert good["dialect"] == "device packets"
+    assert txverify.compare(rec.store(), good["frames"])["unknown_payloads"] == 0
+
+    bad = can.replace("0011223344", "0011223345")
+    broken = txverify.parse_cloud_log(export(packet(1, can=bad)))
+    assert txverify.compare(rec.store(), broken["frames"])["unknown_payloads"] == 1

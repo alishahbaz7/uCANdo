@@ -33,6 +33,8 @@ import time
 from collections import deque
 from typing import Iterable, Optional
 
+from .cloudcheck import rawlog
+from .cloudcheck.check import pad
 from .logstore import FrameStore
 
 #: Frames kept for the live preview. Small on purpose — at 1 870 fps the UI can
@@ -214,14 +216,22 @@ def _from_mapping(row: dict) -> Optional[dict]:
 def parse_cloud_log(text: str) -> dict:
     """Read a cloud-side raw-frame export into ``[{t, id, data}]``.
 
-    Tries, in order: JSON (object or array, nested one level), JSON-lines, CSV
-    with a header, then permissive plain text. Returns the frames plus the
+    Tries, in order: the platform's raw-log export (device packets,
+    :mod:`ucando.cloudcheck.rawlog`), JSON (object or array, nested one level),
+    JSON-lines, CSV with a header, then permissive plain text. Returns the frames plus the
     dialect used, so a wrong guess is visible in the report rather than silently
     producing an empty diff.
     """
     text = text.lstrip("﻿")
     if not text.strip():
         raise ValueError("cloud log is empty")
+
+    # --- device packets, as the platform's raw-log export has them ----------
+    if rawlog.is_raw_log(text):
+        frames = [{"t": p.received.timestamp() if p.received else None, "id": fid, "data": data}
+                  for p in rawlog.read(text).packets for fid, data in p.can]
+        if frames:
+            return {"frames": frames, "dialect": "device packets"}
 
     # --- JSON / JSON-lines --------------------------------------------------
     stripped = text.lstrip()
@@ -320,6 +330,9 @@ def compare(tx_store: Optional[FrameStore], cloud_frames: Iterable[dict],
 
     Per ID we also walk the cloud sequence forward against ours, so the report
     can point at the *first* frame that diverged rather than only a rate.
+
+    Payloads are compared filled up to eight bytes: a device reports a 5-byte frame
+    with three zero bytes behind it, and that is the same data, not corruption.
     """
     if tx_store is None or not len(tx_store):
         raise ValueError("no transmitted frames recorded — start TX recording, "
@@ -338,12 +351,12 @@ def compare(tx_store: Optional[FrameStore], cloud_frames: Iterable[dict],
     per_id, unknown_total, matched_total = [], 0, 0
     for fid in sorted(set(tx_by_id) | set(cloud_by_id)):
         ours, theirs = tx_by_id.get(fid, []), cloud_by_id.get(fid, [])
-        our_set = set(ours)
+        our_set = {pad(p) for p in ours}
         # "Unknown payload" means the bytes differ for an ID we DID send — the
         # unambiguous fidelity failure. An ID we never sent at all is a
         # different finding (another node on the bus, or the TCU generating it)
         # and is reported as `ids_only_at_cloud`, not as corruption.
-        unknown = [p for p in theirs if p not in our_set] if ours else []
+        unknown = [p for p in theirs if pad(p) not in our_set] if ours else []
         matched, first_bad = _align(ours, theirs, align_window)
         unknown_total += len(unknown)
         matched_total += matched
@@ -352,7 +365,7 @@ def compare(tx_store: Optional[FrameStore], cloud_frames: Iterable[dict],
             "tx": len(ours), "cloud": len(theirs),
             "matched": matched,
             "unknown": len(unknown),
-            "distinct_tx": len(our_set), "distinct_cloud": len(set(theirs)),
+            "distinct_tx": len(our_set), "distinct_cloud": len({pad(p) for p in theirs}),
             "delivery_pct": round(100.0 * len(theirs) / len(ours), 1) if ours else None,
             "verdict": _verdict(ours, theirs, unknown),
         }
@@ -406,11 +419,13 @@ def _align(ours: list[bytes], theirs: list[bytes], window: int) -> tuple[int, Op
     within *window*. Only a payload that appears nowhere ahead is a divergence.
     """
     cursor = matched = 0
+    sent = [pad(p) for p in ours]
     for pos, payload in enumerate(theirs):
+        want = pad(payload)
         limit = min(len(ours), cursor + window)
         found = -1
         for j in range(cursor, limit):
-            if ours[j] == payload:
+            if sent[j] == want:
                 found = j
                 break
         if found < 0:

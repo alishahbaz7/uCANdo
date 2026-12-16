@@ -172,7 +172,7 @@ All `localStorage` goes through `UI.store` (`ucando.` prefix, every access in tr
 ## 8. Honest states
 
 - **Staleness is per-signal**: older than `SIG_STALE_FACTOR ×` that signal's own median period.
-- **Out of the DBC's declared range is red** (`.sig-tile.oor`, `td.tc-oor`, the "Out of range" tag).
+- **Out of the DBC's declared range is marked** (`.tv-tile.is-oor`, amber; `td.tc-oor`, the "Out of range" tag).
 - **Say a thing only while it is true:** "Cannot sustain N× — lower the speed" shows only while
   *playing* (paused, the wall clock runs on and the figure would blame the speed for the pause).
 - A bus chip, a Bus pill, a REC chip disappear the moment they stop being true.

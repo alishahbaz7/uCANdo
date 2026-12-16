@@ -303,3 +303,11 @@ def test_every_script_and_stylesheet_is_cache_busted():
     assert on_disk == set(server._ASSETS), f"_ASSETS misses {sorted(on_disk - set(server._ASSETS))}"
     for name in on_disk:
         assert f"/{name}?v=__VER__" in HTML, f"index.html loads {name} without the version token"
+
+
+def test_tx_replay_and_the_signal_viewer_share_one_tiles_and_bytes_view():
+    """Two copies of the same view drift apart; the user asked for the *same* view."""
+    assert APP.count("function wireView(") == 1
+    assert 'const txWire = wireView({' in APP and 'const sigWire = wireView({' in APP
+    for part in ("TilesPane", "BytesPane"):
+        assert f'id="tv{part}"' in HTML and f'id="sv{part}"' in HTML

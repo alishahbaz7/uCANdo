@@ -187,7 +187,7 @@ button, input, select, textarea { font-family: inherit; }
 select option, select optgroup { background-color: var(--panel); color: var(--text); }
 input::placeholder, textarea::placeholder { color: var(--muted); }
 /* figures line up in columns */
-table, .card-v, .gauge-val, .sig-tile-val, .brand-ver { font-variant-numeric: tabular-nums; }
+table, .card-v, .gauge-val, .brand-ver { font-variant-numeric: tabular-nums; }
 
 /* Frame Decoder — BusMaster-style bit grid + byte view */
 .bitgrid { border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
@@ -213,7 +213,7 @@ table, .card-v, .gauge-val, .sig-tile-val, .brand-ver { font-variant-numeric: ta
   font-variant-numeric: tabular-nums;
 }
 .byteview th { color: var(--muted); }
-.data-table tr.sel td { background: var(--accent-soft); }
+.data-table tr.sel td, .data-table tr.sel:hover td { background: var(--accent-soft); }
 /* Frame Decoder value-table description: bounded width, wraps (never overflows the grid) */
 .fd-desc { max-width: 240px; white-space: normal; word-break: break-word;
   color: var(--ok); font-weight: 500; font-size: 12px; line-height: 1.35; }
@@ -317,8 +317,8 @@ button.mini.active { background: var(--accent-soft); color: var(--text); border-
 .btn-download:disabled { background: var(--btn-bg); border-color: var(--border-strong); color: var(--dim); }
 /* Search field with leading icon */
 .cv-search { position: relative; display: inline-flex; align-items: center; }
-.cv-search .ico { position: absolute; left: 9px; color: var(--muted); pointer-events: none; }
-.cv-search input { padding-left: 30px; width: 220px; }
+.cv-search .ico, .cv-search .ui-ico { position: absolute; left: 9px; color: var(--muted); pointer-events: none; }
+.cv-search .ui-ico + input, .cv-search .ico + input { padding-left: 32px; width: 220px; }
 
 /* Converter workbench — editable message/signal table */
 .cv-msg { margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
@@ -331,6 +331,7 @@ button.mini.active { background: var(--accent-soft); color: var(--text); border-
   border-radius: 4px; padding: 2px 5px; font-size: 12px; width: 92px; font-family: inherit;
 }
 .cv-in.n { width: 54px; text-align: right; font-family: var(--mono); }
+.cv-in.cv-in-name { width: 170px; }
 .cv-in:focus { outline: none; border-color: var(--accent); }
 /* read-only (view) mode: fields look like flat text, not edit boxes */
 .cv-in[readonly], .cv-in:disabled {
@@ -339,7 +340,7 @@ button.mini.active { background: var(--accent-soft); color: var(--text); border-
 }
 /* Edit toggle when active */
 #cvEditToggle.cv-editing { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-#cvTable { max-height: calc(100vh - 320px); overflow-y: auto; }
+#cvTable { max-height: calc(100vh - 310px); overflow-y: auto; }
 
 /* OEM Database — Profiles list: the model cell expands to its signal list */
 .oem-model {
@@ -740,7 +741,7 @@ tr.row-pick { cursor: pointer; }
 .panel-body.panel-body-foot { padding-top: 0; }
 .pane-pad { padding: 12px; overflow: auto; }
 .tb-sep { width: 1px; height: 22px; background: var(--border-strong); margin: 0 2px; flex: none; }
-select.select-sm { height: 28px; padding: 0 8px; font-size: 12.5px; }
+select.select-sm, .toolbar select.select-sm { height: 28px; padding: 0 8px; font-size: 12.5px; }
 /* a section title inside a card (Frame decoder, computed signals) */
 .sec-h { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--text); }
 .sec-h .ui-count { margin-left: 4px; }
@@ -766,6 +767,109 @@ select.select-sm { height: 28px; padding: 0 8px; font-size: 12.5px; }
 .doubt-mark { display: inline-flex; margin-left: 4px; color: var(--warn); vertical-align: -2px; }
 .doubt-mark .ico { width: 13px; height: 13px; }
 .dim-note { color: var(--muted); }
+/* long text in a table wraps instead of pushing the table sideways */
+.data-table td.cell-wrap { white-space: normal; min-width: 280px; line-height: 1.5; }
+#cvPaneChecks .table-wrap, #cvCmp { max-height: calc(100vh - 300px); }
+.notes-box.is-ok { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+.notes-box.is-ok .notes-h { color: var(--ok-ink); }
+.notes-box + .notes-box { margin-top: 10px; }
+#cvCmp tbody button { scroll-margin: 52px 0 8px; }     /* clear of the header that stays in place */
+#cvCmp td.row-actions { white-space: nowrap; }
+#cvCmp th.cv-act { text-align: right; }
+.cv-merge-files { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 13px; color: var(--dim); }
+.cv-merge-files b { font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.cv-merge-opts { display: flex; flex-direction: column; gap: 10px; }
+.cv-merge-opts .check:has(input:disabled) { color: var(--muted); }
+.cv-was { margin-left: 10px; color: var(--muted); font-family: var(--sans); font-size: 12px; }
+/* a Signature JSON: numbered lines, a block per CAN ID that folds, changed lines marked */
+.json-view { flex: 1; max-height: calc(100vh - 300px); overflow: auto; padding: 8px 0; counter-reset: jl;
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.6; }
+.json-view .jl { position: relative; padding: 0 16px 0 64px; white-space: pre; counter-increment: jl; }
+.json-view .jl::before { content: counter(jl); position: absolute; left: 0; width: 46px; text-align: right;
+  color: var(--muted); font-size: 11.5px; user-select: none; }
+.json-view .jl.is-new { background: color-mix(in srgb, var(--ok) 12%, transparent); box-shadow: inset 2px 0 0 var(--ok); }
+.json-view .jk { color: var(--dim); }
+.json-view .js { color: var(--ok-ink); }
+.json-view .jn { color: var(--info-ink); }
+.json-view summary { list-style: none; cursor: pointer; }
+.json-view summary::-webkit-details-marker { display: none; }
+.json-view summary .jl:hover { background: var(--hover); }
+.json-view .jc { margin-left: 10px; color: var(--muted); font-family: var(--sans); font-size: 12px; }
+
+/* ---- Cloud check ------------------------------------------------------------------------- */
+.cc-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 14px; }
+.cc-files:empty { display: none; }
+.cc-file { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 4px 0 10px; border-radius: var(--r-1);
+  border: 1px solid var(--border-strong); background: var(--panel); font-size: 12.5px; max-width: 460px; }
+.cc-file .ui-count { flex: none; white-space: nowrap; }
+.cc-file .ico { color: var(--muted); }
+.cc-file-k { color: var(--dim); font-weight: 600; flex: none; }
+.cc-file-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-file .btn-x { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin: 0; padding: 0;
+  border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.cc-file .btn-x:hover { background: var(--hover); color: var(--text); }
+.card-s { margin-top: 2px; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.card.is-ok { --tile: var(--ok); }
+.card.is-warn { --tile: var(--warn); }
+.card.is-bad { --tile: var(--danger); }
+button.card { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start;
+  text-align: left; color: var(--text); font: inherit; cursor: pointer; }
+button.card:hover { border-color: var(--tile); }
+#ccPane .panel { max-height: calc(100vh - 330px); min-height: 300px; }
+#ccPane .panel + .panel { margin-top: 14px; }
+#ccPane .panel.cc-short { min-height: 0; max-height: none; }
+.cc-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.cc-split.is-open { grid-template-columns: minmax(0, 1fr) minmax(400px, 44%); }
+@media (max-width: 1100px) { .cc-split.is-open { grid-template-columns: minmax(0, 1fr); } }
+#ccPane .cc-split > .panel + .panel { margin-top: 0; }
+.cc-detail { overflow: auto; }
+.cc-frame { padding: 10px 0; border-top: 1px solid var(--border); }
+.cc-frame:first-child { border-top: 0; padding-top: 0; }
+.cc-frame-h { display: flex; align-items: center; gap: 10px; font-family: var(--mono); font-size: 12.5px; }
+.cc-frame-h b { font-weight: 600; min-width: 48px; }
+.cc-vals { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 0 58px; font-size: 12.5px; color: var(--dim); }
+.cc-vals b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.cc-vals .is-out b { color: var(--danger-ink); }
+.cc-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px 16px; font-size: 12.5px; }
+.cc-facts dt { color: var(--dim); }
+.cc-facts dd { margin: 0; overflow-wrap: anywhere; }
+.cc-raw { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-1); background: var(--panel-2);
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cc-bytes { font-family: var(--mono); }
+.cc-bytes .is-diff { color: var(--danger-ink); background: var(--danger-bg); border-radius: 3px; }
+.cc-sig-open > td { padding: 12px 16px 16px !important; background: var(--panel-2); white-space: normal; }
+.cc-hist { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; }
+.cc-hist canvas { display: block; width: 100%; height: 150px; }
+.cc-hist-list { max-height: 170px; overflow: auto; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.cc-hist-list div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 8px 2px 0; }
+.cc-hist-list div span:first-child { color: var(--dim); }
+.cc-more { padding: 10px 12px; text-align: center; }
+/* The matrix: a packet a row, its CAN data across. Two header rows (CAN ID, then signal or byte)
+   and the packet's own columns stay in view while the rest scrolls. */
+table.cc-mx { width: auto; min-width: 100%; }
+table.cc-mx th { height: 30px; padding: 0 10px; }
+table.cc-mx thead tr + tr th { top: 30px; }
+table.cc-mx th.grp { font-family: var(--mono); color: var(--text); font-weight: 600; }
+table.cc-mx th.grp > span { position: sticky; left: calc(var(--pins) + 10px); }
+table.cc-mx th .unit { color: var(--muted); font-weight: 400; margin-left: 5px; }
+table.cc-mx .g { border-left: 1px solid var(--border-strong); }
+table.cc-mx td { padding: 5px 10px; text-align: right; font-variant-numeric: tabular-nums; scroll-margin-top: 60px; }
+table.cc-mx .mx-pin { position: sticky; z-index: 2; left: 0; text-align: left; box-sizing: border-box; font-family: var(--mono); font-size: 12.5px; }
+table.cc-mx th.mx-pin { top: 0; z-index: 3; font-family: var(--sans); }
+table.cc-mx td.mx-pin, table.cc-mx tbody tr:hover td.mx-pin { background: var(--panel); }
+table.cc-mx tbody tr:hover td.mx-pin { background: color-mix(in srgb, var(--text) 3%, var(--panel)); }
+table.cc-mx tbody tr.sel td.mx-pin, table.cc-mx tbody tr.sel:hover td.mx-pin { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+table.cc-mx .p1 { width: 82px; min-width: 82px; max-width: 82px; text-align: right; }
+table.cc-mx .p2 { left: 82px; width: 166px; min-width: 166px; max-width: 166px; }
+table.cc-mx .p3 { left: 248px; width: 146px; min-width: 146px; max-width: 146px; }
+table.cc-mx td.b { padding: 5px 4px; text-align: center; font-family: var(--mono); font-size: 12.5px; }
+table.cc-mx th.b { padding: 0 4px; text-align: center; min-width: 25px; }
+table.cc-mx td.hex { font-family: var(--mono); font-size: 12.5px; text-align: left; }
+table.cc-mx tbody td.chg, table.cc-mx tbody tr:hover td.chg { background: var(--accent-soft); font-weight: 600; }
+table.cc-mx tbody td.out { color: var(--danger-ink); font-weight: 600; }
+table.cc-mx td.none { color: var(--muted); }
+table.cc-mx td.nocan { text-align: left; color: var(--dim); }
+table.cc-mx .fill { width: 100%; padding: 0; }
 /* Auto-RE tiers: one colour per tier, everywhere */
 .tdot.tier-a { background: var(--ok); }
 .tdot.tier-b { background: var(--warn); }
@@ -1022,7 +1126,7 @@ textarea { resize: vertical; font-family: var(--mono); font-size: 12px; }
 .tv-b { padding: 0 1px; border-radius: 3px; transition: background-color .9s ease, color .9s ease; }
 .tv-b.chg, .byteview td.chg { color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 22%, transparent); transition: none; }
 
-/* Tiles: every transmitted signal, as the device's cloud panel shows it */
+/* Tiles: every signal, as the device's cloud panel shows it (TX replay, Signal viewer) */
 .segbar-sm .seg { height: 28px; padding: 0 10px; font-size: 12.5px; }
 .tv-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 14px; }
 .tv-gid { font-family: var(--mono); font-size: 11.5px; font-weight: 500; color: var(--dim); }
@@ -1030,8 +1134,8 @@ textarea { resize: vertical; font-family: var(--mono); font-size: 12px; }
 .tv-tiles-empty .btn-mini { margin-left: auto; }
 /* Compact tiles (the user, 25-11-2026: "small moderate tiles"): a fixed width so many fit a row,
    and message groups flowing side by side so a short group does not leave its row empty. */
-#tvTiles { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 26px; }
-#tvTiles > .ui-notice { flex: 1 1 100%; }
+.tv-tiles { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 26px; }
+.tv-tiles > .ui-notice { flex: 1 1 100%; }
 .tv-group { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .tv-group-title { display: flex; align-items: baseline; gap: 8px; margin: 0 2px 7px; font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
 .tv-group-title .ui-count { font-weight: 500; }
@@ -1071,6 +1175,8 @@ textarea { resize: vertical; font-family: var(--mono); font-size: 12px; }
 .tv-tile-foot:empty { display: none; }
 .tv-tile-foot .tag { height: 17px; font-size: 10.5px; padding: 0 6px; }
 .tv-left .table-wrap { max-height: 340px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; }
+#svPane .tv-left .table-wrap { max-height: none; overflow: visible; }
+#svPane .tv-right { position: sticky; top: 0; }
 .tv-right { min-height: 200px; }
 .tv-split { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: start; margin-top: 10px; }
 .tv-verdict { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; margin: 10px 0 4px; }
@@ -1144,35 +1250,13 @@ canvas.chart { width: 100%; height: 90px; background: var(--bg); border: 1px sol
 /* Signal list folds away to give the data pane full width. The folded grid
    drops to a SINGLE column — leaving the 280px track in place would auto-place
    the data pane into it and squash the whole view into a sliver. */
-.signals-grid.sig-folded { grid-template-columns: 1fr; gap: 0; }
-.signals-grid.sig-folded > #sigListPanel { display: none; }
+.signals-grid.sig-folded, .signals-grid.sig-wired { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.signals-grid.sig-wired { height: calc(100vh - 148px); }
+.signals-grid.sig-folded > #sigListPanel, .signals-grid.sig-wired > #sigListPanel { display: none; }
 
 /* The transport stays reachable no matter how far the page is scrolled — it is
    the control you reach for most, and the panels above it are tall. */
 #sigPlaybackBar { position: sticky; top: 0; z-index: 5; }
-
-/* Stat tiles: name on top, current value as the hero, min/max as context.
-   Value wears text ink; identity comes from the swatch beside the name, and
-   status (out-of-range) from a reserved colour — never from the series hue. */
-.tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
-.sig-tile { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px;
-  padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-height: 104px; }
-.sig-tile-name { display: flex; align-items: center; gap: 7px; color: var(--muted);
-  font-size: 11.5px; line-height: 1.3; word-break: break-word; }
-.sig-tile-name .sig-swatch { flex: none; }
-.sig-tile-val { font-size: 27px; font-weight: 600; line-height: 1; text-align: center;
-  flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px;
-  font-variant-numeric: tabular-nums; }
-.sig-tile-val .u { font-size: 12px; font-weight: 400; color: var(--muted); }
-.sig-tile-foot { display: flex; justify-content: space-between; font-size: 10.5px;
-  color: var(--muted); font-family: var(--mono); border-top: 1px solid var(--border); padding-top: 6px; }
-/* Same four states the table uses, so the two views read identically. */
-.sig-tile.held { opacity: .5; }
-.sig-tile.held .sig-tile-val { font-style: italic; }
-.sig-tile.unseen .sig-tile-val { color: var(--muted); font-size: 18px; font-weight: 400; }
-.sig-tile.oor { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
-.sig-tile.oor .sig-tile-val { color: var(--danger); }
-.sig-tile.changed { border-color: var(--accent); }
 
 /* Playback: full-log overview strip + zoomed scrubber with a window band */
 .pb-overview { position: relative; height: 16px; background: var(--bg); border: 1px solid var(--border);
@@ -1186,7 +1270,7 @@ canvas.chart { width: 100%; height: 90px; background: var(--bg); border: 1px sol
 
 /* Every data pane fills its panel and scrolls internally, so all three views
    (and the signal list beside them) share the one .signals-grid height. */
-#sigTableWrap, #sigTiles, #charts, #sigList { flex: 1; min-height: 0; overflow: auto; }
+#sigTableWrap, #svPane, #charts, #sigList { flex: 1; min-height: 0; overflow: auto; }
 
 /* Signal table — time x signal matrix, sticky header + sticky time column */
 .sig-table { width: 100%; border-collapse: separate; border-spacing: 0;

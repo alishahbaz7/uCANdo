@@ -49,7 +49,7 @@ def test_json_scale_offset_applied():
     m = jd.load_signature(json.dumps({"100": [_sig(size=8, multiplier=0.5, offset=10, reverse=1)]}))
     f = jd.decode_frame(m, 100, "0400000000000000")      # byte0 = 0x04 (id 100 = decimal)
     assert f["signals"][0]["raw"] == 4
-    assert f["signals"][0]["physical"] == "12.0"         # 4*0.5 + 10
+    assert f["signals"][0]["physical"] == "-8.0"         # 4*0.5 - 10: the JSON offset is subtracted
 
 
 def test_json_short_payload_padded_no_crash():
@@ -152,9 +152,9 @@ def test_convert_json_csv_json_roundtrip_preserves_layout():
     ]}
     csv_text = cv.convert(json.dumps(sig), "csv", filename="s.json")["content"]
     back = json.loads(cv.convert(csv_text, "json", filename="s.csv")["content"])
-    got = {s["fieldName"]: (s["startingBit"], s["size"], s["multiplier"]) for s in back["909"]}
-    assert got["soc"] == (24, 16, 0.1)
-    assert got["Batt_Current"] == (56, 16, 0.05)
+    got = {s["fieldName"]: (s["startingBit"], s["size"], s["multiplier"], s["offset"]) for s in back["909"]}
+    assert got["soc"] == (24, 16, 0.1, 0)
+    assert got["batt_Current"] == (56, 16, 0.05, 1000)     # small first letter; offset without a sign
 
 
 # --------------------------------------------------------------------------- #
